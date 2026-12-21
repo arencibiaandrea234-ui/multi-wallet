@@ -53,8 +53,8 @@ export default function WalletDetail() {
   const qc = useQueryClient();
   const [editOpen, setEditOpen] = useState(false);
   const [delOpen, setDelOpen] = useState(false);
-  const wallets = useQuery({ queryKey: ["wallets"], queryFn: api.wallets });
-  const wallet = wallets.data?.find((w) => w.id === id);
+  const walletQ = useQuery({ queryKey: ["wallet", id], queryFn: () => api.wallet(id), retry: false });
+  const wallet = walletQ.data;
   const assets = useQuery({ queryKey: ["assets", id], queryFn: () => api.assets(id, false), enabled: !!wallet });
 
   const del = useMutation({
@@ -78,7 +78,7 @@ export default function WalletDetail() {
   });
   const copy = () => navigator.clipboard.writeText(wallet.address).then(() => toast.success("Endereço copiado"));
 
-  if (wallets.isLoading) return <div className="mx-auto max-w-6xl p-8"><Skeleton className="h-40 rounded-2xl" /></div>;
+  if (walletQ.isLoading) return <div className="mx-auto max-w-6xl p-8"><Skeleton className="h-40 rounded-2xl" /></div>;
   if (!wallet) return <div className="mx-auto max-w-6xl p-8 text-sm text-muted-foreground" data-testid="wallet-not-found">Carteira não encontrada. <Link to="/" className="text-primary underline">Voltar</Link></div>;
 
   const a = assets.data;

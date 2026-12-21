@@ -36,6 +36,9 @@ INDEXES: dict[str, list[IndexModel]] = {
     "asset_cache": [
         IndexModel([("wallet_id", ASCENDING)], name="wallet_id", unique=True),
     ],
+    "import_jobs": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+    ],
     "status_checks": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("timestamp", DESCENDING)], name="timestamp_desc"),
@@ -100,6 +103,8 @@ async def get_status_checks(limit: int = Query(20, ge=1, le=100)):
 
 
 CACHE_TTL_SECONDS = 300
+EVM_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "evm"]
+MAX_BULK_IMPORT = 2000
 
 
 class WalletIn(BaseModel):
@@ -111,6 +116,15 @@ class WalletIn(BaseModel):
 class WalletUpdate(BaseModel):
     label: Optional[str] = Field(default=None, min_length=1, max_length=60, pattern=r"\S")
     networks: Optional[List[str]] = Field(default=None, min_length=1, max_length=10)
+
+
+class BulkWalletItem(BaseModel):
+    address: str
+    derivation_index: int = Field(ge=0)
+
+
+class BulkImportIn(BaseModel):
+    addresses: List[BulkWalletItem] = Field(min_length=1, max_length=MAX_BULK_IMPORT)
 
 
 def _validate_networks(chain_type: str, networks: List[str]) -> List[str]:
@@ -146,7 +160,49 @@ async def _assets_for(wallet: dict, refresh: bool = False) -> dict:
         {"$set": {"wallet_id": wallet["id"], "fetched_at": fetched_at, "payload": payload}},
         upsert=True,
     )
+    await db.wallets.update_one(
+        {"id": wallet["id"]},
+        {"$set": {"balance_usd": payload["total_usd"], "balance_checked_at": fetched_at, "balance_error": None}},
+    )
     return {**payload, "fetched_at": fetched_at, "cached": False}
+
+
+async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
+    by_addr = {w["address"]: w for w in wallets}
+    items = [{"address": w["address"], "networks": w["networks"]} for w in wallets]
+    state = {"processed": 0, "with_balance": 0}
+
+    async def on_chunk(result: dict):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for addr, r in result.items():
+            w = by_addr[addr]
+            if r.get("error"):
+                await db.wallets.update_one({"id": w["id"]}, {"$set": {"balance_checked_at": now_iso, "balance_error": r["error"]}})
+            else:
+                total = round(sum(t["value_usd"] or 0 for t in r["tokens"]), 2)
+                payload = {
+                    "tokens": r["tokens"],
+                    "partial_errors": r["partial_errors"],
+                    "total_usd": total,
+                    "unpriced_count": sum(1 for t in r["tokens"] if t["value_usd"] is None),
+                }
+                await db.asset_cache.update_one(
+                    {"wallet_id": w["id"]},
+                    {"$set": {"wallet_id": w["id"], "fetched_at": now_iso, "payload": payload}},
+                    upsert=True,
+                )
+                await db.wallets.update_one({"id": w["id"]}, {"$set": {"balance_usd": total, "balance_checked_at": now_iso, "balance_error": None}})
+                if total > 0:
+                    state["with_balance"] += 1
+            state["processed"] += 1
+        await db.import_jobs.update_one({"id": job_id}, {"$set": {"processed": state["processed"], "with_balance": state["with_balance"]}})
+
+    try:
+        await alchemy.fetch_assets_bulk(items, on_chunk=on_chunk)
+        await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "done"}})
+    except Exception:
+        logger.exception("scan job %s failed", job_id)
+        await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "error"}})
 
 
 @api_router.get("/networks")
@@ -155,8 +211,97 @@ async def list_networks():
 
 
 @api_router.get("/wallets")
-async def list_wallets():
-    return await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort("created_at", 1).to_list(500)
+async def list_wallets(skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), sort: str = "balance_desc"):
+    total = await db.wallets.count_documents({})
+    sort_spec = [("balance_usd", DESCENDING), ("created_at", ASCENDING)] if sort == "balance_desc" else [("created_at", ASCENDING)]
+    items = await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort(sort_spec).skip(skip).limit(limit).to_list(limit)
+    return {"items": items, "total": total}
+
+
+@api_router.post("/wallets/bulk-import", status_code=202)
+async def bulk_import_wallets(body: BulkImportIn):
+    seen, to_insert, duplicates, invalid = set(), [], 0, 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for item in body.addresses:
+        addr = item.address.strip()
+        if alchemy.detect_chain_type(addr) != "evm":
+            invalid += 1
+            continue
+        key = addr.lower()
+        if key in seen:
+            duplicates += 1
+            continue
+        seen.add(key)
+        to_insert.append({
+            "id": str(uuid.uuid4()),
+            "label": f"Conta {item.derivation_index}",
+            "address": addr,
+            "address_key": key,
+            "chain_type": "evm",
+            "networks": EVM_NETWORKS,
+            "source": "seed_import",
+            "derivation_index": item.derivation_index,
+            "balance_usd": 0.0,
+            "balance_checked_at": None,
+            "balance_error": None,
+            "created_at": now_iso,
+        })
+    existing_keys = set()
+    if to_insert:
+        cursor = db.wallets.find({"address_key": {"$in": [d["address_key"] for d in to_insert]}}, {"address_key": 1})
+        existing_keys = {d["address_key"] async for d in cursor}
+    fresh = [d for d in to_insert if d["address_key"] not in existing_keys]
+    duplicates += len(to_insert) - len(fresh)
+    if not fresh and not to_insert:
+        raise HTTPException(422, "Nenhum endereço válido para importar.")
+    if fresh:
+        await db.wallets.insert_many([dict(d) for d in fresh])
+    job_id = str(uuid.uuid4())
+    await db.import_jobs.insert_one({
+        "id": job_id,
+        "total": len(fresh),
+        "processed": 0,
+        "with_balance": 0,
+        "duplicates": duplicates,
+        "invalid": invalid,
+        "status": "running" if fresh else "done",
+        "created_at": now_iso,
+    })
+    if fresh:
+        for d in fresh:
+            d.pop("address_key", None)
+        asyncio.create_task(_run_scan_job(job_id, fresh))
+    return {"job_id": job_id, "queued": len(fresh), "duplicates": duplicates, "invalid": invalid}
+
+
+@api_router.get("/import-jobs/{job_id}")
+async def get_import_job(job_id: str):
+    job = await db.import_jobs.find_one({"id": job_id}, {"_id": 0})
+    if not job:
+        raise HTTPException(404, "Importação não encontrada.")
+    return job
+
+
+@api_router.post("/wallets/rescan", status_code=202)
+async def rescan_wallets():
+    wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).to_list(MAX_BULK_IMPORT)
+    if not wallets:
+        raise HTTPException(422, "Nenhuma carteira cadastrada.")
+    job_id = str(uuid.uuid4())
+    await db.import_jobs.insert_one({
+        "id": job_id, "total": len(wallets), "processed": 0, "with_balance": 0,
+        "duplicates": 0, "invalid": 0, "status": "running", "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    asyncio.create_task(_run_scan_job(job_id, wallets))
+    return {"job_id": job_id, "queued": len(wallets)}
+
+
+@api_router.delete("/wallets", status_code=200)
+async def clear_wallets():
+    res = await db.wallets.delete_many({})
+    await db.asset_cache.delete_many({})
+    await db.import_jobs.delete_many({})
+    return {"deleted": res.deleted_count}
 
 
 @api_router.post("/wallets", status_code=201)
@@ -176,6 +321,11 @@ async def create_wallet(body: WalletIn):
         "address_key": key,
         "chain_type": chain_type,
         "networks": networks,
+        "source": "manual",
+        "derivation_index": None,
+        "balance_usd": 0.0,
+        "balance_checked_at": None,
+        "balance_error": None,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     try:
@@ -208,6 +358,11 @@ async def delete_wallet(wallet_id: str):
     await db.asset_cache.delete_one({"wallet_id": wallet_id})
 
 
+@api_router.get("/wallets/{wallet_id}")
+async def get_wallet(wallet_id: str):
+    return await _get_wallet(wallet_id)
+
+
 @api_router.get("/wallets/{wallet_id}/assets")
 async def wallet_assets(wallet_id: str, refresh: bool = False):
     w = await _get_wallet(wallet_id)
@@ -234,51 +389,46 @@ async def wallet_transfers(wallet_id: str, page_key: Optional[str] = None, limit
 
 
 @api_router.get("/portfolio")
-async def portfolio(refresh: bool = False):
-    wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort("created_at", 1).to_list(500)
-    sem = asyncio.Semaphore(3)
-
-    async def one(w):
-        async with sem:
-            try:
-                return w, await _assets_for(w, refresh), None
-            except AlchemyError as e:
-                return w, None, e.message
-
-    results = await asyncio.gather(*(one(w) for w in wallets))
-    rows, by_network, holdings, fetched = [], {}, [], []
-    total = 0.0
-    unpriced = 0
-    for w, data, err in results:
-        if err or not data:
-            rows.append({"wallet": w, "error": err})
-            continue
-        total += data["total_usd"]
-        unpriced += data["unpriced_count"]
-        fetched.append(data["fetched_at"])
-        rows.append({
-            "wallet": w,
-            "total_usd": data["total_usd"],
-            "token_count": len(data["tokens"]),
-            "unpriced_count": data["unpriced_count"],
-            "partial_errors": data["partial_errors"],
-            "error": None,
-        })
-        for t in data["tokens"]:
+async def portfolio():
+    total_usd = 0.0
+    agg = await db.wallets.aggregate([{"$group": {"_id": None, "total": {"$sum": "$balance_usd"}}}]).to_list(1)
+    if agg:
+        total_usd = round(agg[0]["total"], 2)
+    total_wallets = await db.wallets.count_documents({})
+    with_balance = await db.wallets.count_documents({"balance_usd": {"$gt": 0}})
+    pending = await db.wallets.count_documents({"balance_checked_at": None})
+    top_wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort("balance_usd", DESCENDING).limit(12).to_list(12)
+    top_ids = [w["id"] for w in top_wallets if w["balance_usd"] > 0][:200]
+    caches = await db.asset_cache.find({"wallet_id": {"$in": top_ids}}, {"_id": 0}).to_list(len(top_ids)) if top_ids else []
+    label_by_id = {w["id"]: w["label"] for w in top_wallets}
+    by_network: dict[str, float] = {}
+    holdings = []
+    oldest_fetch = None
+    for c in caches:
+        if oldest_fetch is None or c["fetched_at"] < oldest_fetch:
+            oldest_fetch = c["fetched_at"]
+        for t in c["payload"].get("tokens", []):
             if t["value_usd"] is not None:
                 by_network[t["network"]] = by_network.get(t["network"], 0) + t["value_usd"]
-                holdings.append({**t, "wallet_id": w["id"], "wallet_label": w["label"]})
+                holdings.append({**t, "wallet_id": c["wallet_id"], "wallet_label": label_by_id.get(c["wallet_id"], "")})
     holdings.sort(key=lambda x: x["value_usd"], reverse=True)
+    rows = [{
+        "wallet": w,
+        "total_usd": w["balance_usd"],
+        "error": w.get("balance_error"),
+    } for w in top_wallets]
     return {
-        "total_usd": round(total, 2),
-        "unpriced_count": unpriced,
+        "total_usd": total_usd,
+        "total_wallets": total_wallets,
+        "with_balance": with_balance,
+        "pending": pending,
         "wallets": rows,
         "by_network": sorted(
             [{"network": k, "name": alchemy.NETWORKS.get(k, {}).get("name", k), "value_usd": round(v, 2)} for k, v in by_network.items()],
             key=lambda x: x["value_usd"], reverse=True,
         ),
         "top_holdings": holdings[:15],
-        "oldest_fetch": min(fetched) if fetched else None,
+        "oldest_fetch": oldest_fetch,
     }
 
 # Include the router in the main app

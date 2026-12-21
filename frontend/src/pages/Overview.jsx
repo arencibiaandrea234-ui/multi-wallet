@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { RefreshCw, AlertTriangle, ArrowUpRight } from "lucide-react";
+import { RefreshCw, AlertTriangle, ArrowUpRight, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddWalletDialog } from "@/components/AddWalletDialog";
@@ -29,30 +29,24 @@ const WalletCard = ({ row, i }) => {
         {row.error ? (
           <div className="flex items-center gap-2 text-xs text-destructive" data-testid="wallet-card-error"><AlertTriangle className="h-3.5 w-3.5" />{row.error}</div>
         ) : (
-          <>
-            <div className="font-mono-num text-2xl font-medium" data-testid="wallet-card-total">{usd(row.total_usd)}</div>
-            <div className="mt-1 text-xs text-muted-foreground">{row.token_count} ativos com saldo{row.unpriced_count ? ` · ${row.unpriced_count} sem preço` : ""}</div>
-          </>
+          <div className="font-mono-num text-2xl font-medium" data-testid="wallet-card-total">{usd(row.total_usd)}</div>
         )}
       </div>
       <div className="mt-4 flex flex-wrap gap-1.5">
-        {w.networks.map((n) => (
+        {w.networks.slice(0, 4).map((n) => (
           <span key={n} className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">{netName(n)}</span>
         ))}
+        {w.networks.length > 4 && <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">+{w.networks.length - 4}</span>}
       </div>
     </Link>
   );
 };
 
 export default function Overview() {
-  const qc = useQueryClient();
-  const { data, isLoading, isFetching, isError } = useQuery({ queryKey: ["portfolio"], queryFn: () => api.portfolio(false) });
-  const refreshM = useMutation({
-    mutationFn: () => api.portfolio(true),
-    onSuccess: (fresh) => {
-      qc.setQueryData(["portfolio"], fresh);
-      qc.invalidateQueries({ queryKey: ["assets"] });
-    },
+  const { data, isLoading, isError } = useQuery({ queryKey: ["portfolio"], queryFn: api.portfolio });
+  const rescanM = useMutation({
+    mutationFn: api.rescan,
+    onSuccess: () => toast.success("Verificação de saldos iniciada em segundo plano"),
     onError: (e) => toast.error(errMsg(e)),
   });
   const maxNet = Math.max(1, ...(data?.by_network || []).map((n) => n.value_usd));
@@ -69,13 +63,16 @@ export default function Overview() {
               <h1 className="font-mono-num mt-3 text-4xl font-medium sm:text-5xl lg:text-6xl" data-testid="portfolio-total">{usd(data?.total_usd ?? 0)}</h1>
             )}
             <p className="mt-3 max-w-md text-xs text-muted-foreground" data-testid="portfolio-note">
-              Soma apenas ativos com preço informado pela Alchemy (USD){data?.unpriced_count ? `; ${data.unpriced_count} ativos sem preço ficam fora do total` : ""}.
+              {data?.total_wallets ?? 0} carteiras · {data?.with_balance ?? 0} com saldo{data?.pending ? ` · ${data.pending} ainda não verificadas` : ""}.
               {data?.oldest_fetch ? ` Dados de ${dateFmt(data.oldest_fetch)}.` : ""}
             </p>
           </div>
           <div className="flex flex-wrap gap-3">
-            <Button variant="outline" className="rounded-full gap-2" onClick={() => refreshM.mutate()} disabled={isFetching || refreshM.isPending} data-testid="portfolio-refresh-button">
-              <RefreshCw className={`h-4 w-4 ${isFetching || refreshM.isPending ? "animate-spin" : ""}`} /> Atualizar
+            <Button variant="outline" className="rounded-full gap-2" onClick={() => rescanM.mutate()} disabled={rescanM.isPending || !data?.total_wallets} data-testid="portfolio-refresh-button">
+              <RefreshCw className={`h-4 w-4 ${rescanM.isPending ? "animate-spin" : ""}`} /> Atualizar
+            </Button>
+            <Button variant="outline" asChild className="rounded-full gap-2" data-testid="portfolio-import-seed-link">
+              <Link to="/import"><KeyRound className="h-4 w-4" /> Importar por frase</Link>
             </Button>
             <AddWalletDialog />
           </div>
@@ -98,7 +95,14 @@ export default function Overview() {
       {isError && <p className="mt-8 text-sm text-destructive" data-testid="portfolio-error">Não foi possível carregar o painel.</p>}
 
       <section className="mt-12">
-        <h2 className="mb-5 text-lg font-semibold">Carteiras</h2>
+        <div className="mb-5 flex items-center justify-between">
+          <h2 className="text-lg font-semibold">Carteiras</h2>
+          {data?.total_wallets > 0 && (
+            <Link to="/wallets" data-testid="portfolio-view-all-wallets-link" className="text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-primary hover:underline">
+              Ver todas ({data.total_wallets})
+            </Link>
+          )}
+        </div>
         {isLoading ? (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-44 rounded-2xl" />)}</div>
         ) : data?.wallets.length ? (
@@ -107,7 +111,7 @@ export default function Overview() {
           </div>
         ) : (
           <div className="rounded-2xl border border-dashed border-border p-12 text-center" data-testid="wallets-empty">
-            <p className="text-sm text-muted-foreground">Nenhuma carteira cadastrada. Adicione um endereço EVM ou Solana para começar.</p>
+            <p className="text-sm text-muted-foreground">Nenhuma carteira cadastrada. Adicione um endereço ou importe por frase de recuperação.</p>
           </div>
         )}
       </section>

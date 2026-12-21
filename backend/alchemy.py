@@ -137,6 +137,60 @@ def _parse_token(t: dict) -> dict | None:
     }
 
 
+def _chunk_by_network_budget(items: list[dict], max_addresses: int = 3, max_networks: int = 20) -> list[list[dict]]:
+    chunks, current, budget = [], [], 0
+    for it in items:
+        n = len(it["networks"])
+        if current and (len(current) >= max_addresses or budget + n > max_networks):
+            chunks.append(current)
+            current, budget = [], 0
+        current.append(it)
+        budget += n
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+async def fetch_assets_bulk(items: list[dict], on_chunk=None, concurrency: int = 5) -> None:
+    url = f"{HOST}/data/v1/{_key()}/assets/tokens/by-address"
+    sem = asyncio.Semaphore(concurrency)
+    chunks = _chunk_by_network_budget(items)
+
+    async def run(chunk):
+        async with sem:
+            try:
+                data = await _request(
+                    "POST",
+                    url,
+                    json={
+                        "addresses": [{"address": it["address"], "networks": it["networks"]} for it in chunk],
+                        "withMetadata": True,
+                        "withPrices": True,
+                        "includeNativeTokens": True,
+                        "includeErc20Tokens": True,
+                    },
+                )
+            except AlchemyError as e:
+                result = {it["address"]: {"error": e.message} for it in chunk}
+                if on_chunk:
+                    await on_chunk(result)
+                return
+            d = data.get("data") or {}
+            by_addr: dict[str, list] = {}
+            for t in d.get("tokens") or []:
+                by_addr.setdefault((t.get("address") or "").lower(), []).append(t)
+            perrs = (data.get("error") or {}).get("partialErrors") or []
+            result = {}
+            for it in chunk:
+                raw = by_addr.get(it["address"].lower(), [])
+                tokens = [p for p in (_parse_token(t) for t in raw) if p]
+                result[it["address"]] = {"tokens": tokens, "partial_errors": perrs, "error": None}
+            if on_chunk:
+                await on_chunk(result)
+
+    await asyncio.gather(*(run(c) for c in chunks))
+
+
 async def fetch_assets(address: str, networks: list[str]) -> dict:
     url = f"{HOST}/data/v1/{_key()}/assets/tokens/by-address"
     tokens, errors, page_key = [], [], None
