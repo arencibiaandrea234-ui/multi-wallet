@@ -1,21 +1,31 @@
-const KEY = "seedSession";
+const KEY = "seedAddressMap";
+const MAX_ENTRIES = 5000;
 
-export const saveSeedSession = (phrase, wordCount) => {
+const getMap = () => {
   try {
-    sessionStorage.setItem(KEY, JSON.stringify({ phrase, wordCount, savedAt: Date.now() }));
+    return JSON.parse(sessionStorage.getItem(KEY) || "{}");
   } catch {
-    // sessionStorage unavailable (private mode) - phrase simply won't be recoverable later
+    return {};
   }
 };
 
-export const getSeedSession = () => {
+export const saveAddressPhrases = (entries) => {
   try {
-    const raw = sessionStorage.getItem(KEY);
-    return raw ? JSON.parse(raw) : null;
+    const map = getMap();
+    for (const { address, phrase } of entries) map[address.toLowerCase()] = phrase;
+    const keys = Object.keys(map);
+    if (keys.length > MAX_ENTRIES) {
+      for (const k of keys.slice(0, keys.length - MAX_ENTRIES)) delete map[k];
+    }
+    sessionStorage.setItem(KEY, JSON.stringify(map));
   } catch {
-    return null;
+    // sessionStorage unavailable (private mode) - phrases simply won't be recoverable later
   }
 };
+
+export const getPhraseForAddress = (address) => getMap()[address?.toLowerCase()] || null;
+
+export const hasSeedSession = () => Object.keys(getMap()).length > 0;
 
 export const clearSeedSession = () => {
   try {

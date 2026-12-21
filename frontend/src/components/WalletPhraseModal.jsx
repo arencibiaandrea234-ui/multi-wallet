@@ -4,19 +4,21 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { derivationPath } from "@/lib/mnemonic";
-import { getSeedSession } from "@/lib/seedSession";
+import { getPhraseForAddress } from "@/lib/seedSession";
 
 export const WalletPhraseModal = ({ wallet, open, onOpenChange }) => {
   const [reveal, setReveal] = useState(false);
-  const session = getSeedSession();
-  const copy = (text, label) => navigator.clipboard.writeText(text).then(() => toast.success(`${label} copiado`));
+  const phrase = wallet.source === "seed_import" ? getPhraseForAddress(wallet.address) : null;
+  const copy = (text, label) => navigator.clipboard.writeText(text).then(() => toast.success(`${label} copiado(a)`));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-testid="wallet-phrase-modal" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{wallet.label}</DialogTitle>
-          <DialogDescription>Conta derivada no caminho {derivationPath(wallet.derivation_index)}</DialogDescription>
+          <DialogDescription>
+            {wallet.source === "seed_import" ? `Conta derivada no caminho ${derivationPath(wallet.derivation_index)}` : "Carteira adicionada manualmente"}
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
           <div>
@@ -28,21 +30,25 @@ export const WalletPhraseModal = ({ wallet, open, onOpenChange }) => {
           </div>
           <div>
             <p className="mb-1 text-xs text-muted-foreground">Frase de recuperação (12 palavras)</p>
-            {session?.phrase ? (
+            {phrase ? (
               <div className="relative">
                 <div data-testid="phrase-modal-phrase-text" className={`font-mono-num rounded-lg border border-border bg-secondary/40 p-3 pr-10 text-xs leading-relaxed break-words ${reveal ? "" : "blur-sm select-none"}`}>
-                  {session.phrase}
+                  {phrase}
                 </div>
                 <button type="button" onClick={() => setReveal((v) => !v)} data-testid="phrase-modal-reveal-toggle" className="absolute right-3 top-3 text-muted-foreground hover:text-foreground">
                   {reveal ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
             ) : (
-              <p className="text-xs text-muted-foreground" data-testid="phrase-modal-unavailable">Frase não disponível nesta sessão. Reimporte para visualizá-la de novo.</p>
+              <p className="text-xs text-muted-foreground" data-testid="phrase-modal-unavailable">
+                {wallet.source === "seed_import"
+                  ? "Frase não disponível nesta sessão. Reimporte para visualizá-la de novo."
+                  : "Esta carteira foi adicionada manualmente; não há frase associada a ela."}
+              </p>
             )}
           </div>
-          {session?.phrase && reveal && (
-            <Button variant="outline" size="sm" className="rounded-full" data-testid="phrase-modal-copy-phrase-button" onClick={() => copy(session.phrase, "Frase")}>
+          {phrase && reveal && (
+            <Button variant="outline" size="sm" className="rounded-full" data-testid="phrase-modal-copy-phrase-button" onClick={() => copy(phrase, "Frase")}>
               <Copy className="mr-2 h-3.5 w-3.5" /> Copiar frase
             </Button>
           )}
@@ -51,3 +57,4 @@ export const WalletPhraseModal = ({ wallet, open, onOpenChange }) => {
     </Dialog>
   );
 };
+

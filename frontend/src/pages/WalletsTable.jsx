@@ -37,7 +37,24 @@ export default function WalletsTable() {
 
   const rescanM = useMutation({
     mutationFn: api.rescan,
-    onSuccess: () => toast.success("Nova verificação de saldos iniciada"),
+    onSuccess: async ({ job_id }) => {
+      toast.success("Verificação de saldos iniciada");
+      const tick = async () => {
+        try {
+          const job = await api.importJob(job_id);
+          if (job.status === "running") {
+            setTimeout(tick, 1500);
+          } else {
+            qc.invalidateQueries({ queryKey: ["wallets-page"] });
+            qc.invalidateQueries({ queryKey: ["portfolio"] });
+            toast.success("Saldos atualizados");
+          }
+        } catch {
+          // stop silently; user can retry
+        }
+      };
+      tick();
+    },
     onError: (e) => toast.error(errMsg(e)),
   });
 

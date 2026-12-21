@@ -21,4 +21,22 @@ export const deriveEvmAddresses = (phrase, count) => {
   return out;
 };
 
+export const deriveEvmAddressAt = (phrase, index) => {
+  try {
+    const clean = phrase.trim().toLowerCase().split(/\s+/).join(" ");
+    const mnemonic = Mnemonic.fromPhrase(clean);
+    const root = HDNodeWallet.fromMnemonic(mnemonic, EVM_PATH);
+    return root.deriveChild(index).address;
+  } catch {
+    return null;
+  }
+};
+
 export const derivationPath = (index) => `${EVM_PATH}/${index}`;
+
+export const splitPhraseLines = (text) =>
+  text
+    .split(/\r?\n/)
+    .map((l) => l.trim().toLowerCase().split(/\s+/).filter(Boolean).join(" "))
+    .filter(Boolean);
+

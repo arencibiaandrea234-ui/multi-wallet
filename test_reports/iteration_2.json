@@ -1,0 +1,46 @@
+{
+  "summary": "Tested the new bulk seed-phrase import end to end (backend pytest with 9 tests; Playwright for /import, /wallets, the phrase modal, Overview and WalletDetail). SECURITY: the network capture of every request during the UI import found no request body or URL containing the phrase words. The only body sent to the backend was the addresses/derivation_index list. Derivation is correct: index 0/1/2 matched the expected Hardhat addresses in the browser and in node. 8 of 9 backend tests passed. Invalid addresses are skipped and counted (bc1 + 0xf39 -> queued=1, invalid=1). Duplicates are counted, both inside one request and against the DB. A 10-address import finished with balance_error=null on all wallets, so the batching works. All-invalid returns 422, more than 2000 returns 422, an unknown job returns 404, and rescan works. FOUND: (1) CRITICAL: the WalletPhraseModal opens for manual wallets with balance and shows the unrelated session seed phrase plus the path m/44'/60'/0'/0/null. (2) HIGH: pagination on GET /api/wallets is unstable: pages overlap and skip rows because the sort keys tie.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/wallets?skip&limit (sort=balance_desc)", "issue": "The sort is [(balance_usd desc),(created_at asc)]. Every wallet in one import has the same created_at, and most have balance 0, so the sort keys tie. MongoDB does not guarantee a stable order for ties across skip/limit. Reproduced: skip=0,limit=5 and skip=5,limit=5 shared 3 of 5 ids. On a 2000-wallet import, the /wallets pages (50 per page) will show duplicate rows and silently drop others. Fix: add a unique tiebreaker such as ('derivation_index', ASC), ('id', ASC), and add a compound index on balance_usd desc, created_at, id.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/wallets/rescan", "issue": "It loads at most MAX_BULK_IMPORT (2000) wallets with to_list(2000). The DB can hold more than 2000 after several imports (2000 per import), so wallets beyond 2000 are never rescanned."},
+      {"endpoint": "POST /api/wallets (manual)", "issue": "Manual wallets keep balance_checked_at=None until someone opens their assets. Until then they count in portfolio.pending and show 'verificando…' in /wallets. Consider starting a scan after a manual add."},
+      {"endpoint": "bulk-import labels", "issue": "The label is always 'Conta {index}'. Importing a second phrase gives duplicate 'Conta 0..N' labels with nothing to tell the two phrases apart."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "WalletsTable onRowClick / WalletPhraseModal", "issue": "CRITICAL correctness/safety bug. Clicking any row with balance_usd>0 opens the phrase modal, including manual wallets (source='manual', derivation_index=null). Verified with the manually added 0xd8dA…6045: the modal said 'Conta derivada no caminho m/44'/60'/0'/0/null' and showed the session phrase 'test … junk', which does NOT control that address. The same wrong phrase would show for wallets from an EARLIER import of a different phrase, because seedSession keeps only the last phrase. Fix: open the modal only when source==='seed_import' and the wallet belongs to the stored phrase. For example, store a fingerprint in the session (the address at index 0) and compare it with the wallet: re-derive the address at derivation_index from the session phrase and check it equals wallet.address. Otherwise show 'Frase não disponível'.", "selector": "[data-testid='wallet-row']", "priority": "CRITICAL"},
+      {"component": "ImportSeed poll()", "issue": "If api.importJob rejects inside a setTimeout tick, the Promise never resolves or rejects. The button then stays stuck on 'Verificando saldos…' forever and no error toast appears. Wrap tick in try/catch and reject or retry.", "selector": "[data-testid='import-seed-submit-button']", "priority": "MEDIUM"},
+      {"component": "WalletsTable rescan", "issue": "After 'Verificar saldos' the table never refreshes: there is no job polling or query invalidation, so the user must reload to see new balances.", "selector": "[data-testid='wallets-rescan-button']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "WalletPhraseModal", "issues": ["The toast reads 'Frase copiado'. It should be 'Frase copiada' (Portuguese gender agreement)."]},
+      {"screen": "ImportSeed", "issues": ["The phrase stays in the textarea after a successful import. Consider clearing it.", "Deriving 2000 addresses runs synchronously on the main thread (about 1s in node, likely 2-4s in the browser). The UI freezes and the 'Verificando…' state cannot render before the derivation finishes. Consider chunking with await/yield or a Web Worker."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_bulk_import.py", "/app/test_reports/pytest/bulk_import.xml"],
+  "action_items": [
+    "CRITICAL: Restrict WalletPhraseModal to seed_import wallets whose address re-derives from the session phrase at derivation_index. Never show a phrase for manual wallets or for wallets from a previous or different phrase.",
+    "HIGH: Add a unique tiebreaker (derivation_index, id) to the GET /api/wallets sort so skip/limit pagination is stable.",
+    "Add try/catch in ImportSeed poll() so a polling error does not hang the UI.",
+    "Rescan: remove the 2000 cap, or page through all wallets.",
+    "Update the outdated /app/backend/tests/test_wallets_api.py. It expects GET /api/wallets to return a list, but it now returns {items,total}."
+  ],
+  "critical_code_review_comments": [
+    "WalletsTable.onRowClick checks only balance_usd>0. It also needs to check source and the phrase fingerprint.",
+    "seedSession stores a single phrase with no link to the wallets it produced.",
+    "list_wallets sort has no unique tiebreaker, and there is no index on balance_usd.",
+    "Clearing wallets (DELETE /api/wallets) is a global bulk delete with no scoping. Per test-data rules I did NOT click confirm in the clear dialog. I verified that the dialog opens, shows the correct count, and Cancel keeps the rows. The confirm path (DB cleared plus sessionStorage cleared) needs a manual check."
+  ],
+  "updated_files": ["/app/backend/tests/test_bulk_import.py"],
+  "success_rate": {"backend": "89% (8/9)", "frontend": "85% - import, validation, progress, result, zero-balance toast, modal reveal/copy, unavailable state, Overview totals/links and WalletDetail all work. Manual-wallet modal bug found."},
+  "seed_data_creation": "Created Hardhat index 0-9 wallets (pytest, cleaned up), a UI import of 5 wallets, and TEST_Vitalik (manual). To test the modal I set balance_usd=1.23 directly in Mongo on my own test wallet 'Conta 1'. All test wallets were deleted by id. The DB is empty again, as it was at the start.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run: pytest /app/backend/tests/test_bulk_import.py (test_list_sorted_paginated fails until the tiebreaker is added). The Hardhat test phrase addresses have $0 balance on Alchemy. To get a balance row, set balance_usd on your own test wallet in Mongo, or add 0xd8dA…6045 manually. For the in-session phrase, set sessionStorage 'seedSession' to {phrase, wordCount:12, savedAt}. Do not confirm DELETE /api/wallets.",
+  "rca of the issue": "Modal bug: WalletsTable.jsx line 49 opens the modal for any wallet with a balance. WalletPhraseModal reads whatever phrase is in sessionStorage and passes derivation_index (null for manual wallets) to derivationPath. Pagination bug: server.py list_wallets sort_spec ties on (balance_usd, created_at) for every wallet in a batch."
+}

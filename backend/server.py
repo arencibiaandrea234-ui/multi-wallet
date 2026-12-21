@@ -32,6 +32,7 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("created_at", ASCENDING)], name="created_at"),
         IndexModel([("address_key", ASCENDING)], name="address_key", unique=True),
+        IndexModel([("balance_usd", DESCENDING), ("id", ASCENDING)], name="balance_desc_id"),
     ],
     "asset_cache": [
         IndexModel([("wallet_id", ASCENDING)], name="wallet_id", unique=True),
@@ -121,6 +122,7 @@ class WalletUpdate(BaseModel):
 class BulkWalletItem(BaseModel):
     address: str
     derivation_index: int = Field(ge=0)
+    label: Optional[str] = Field(default=None, max_length=60)
 
 
 class BulkImportIn(BaseModel):
@@ -213,7 +215,7 @@ async def list_networks():
 @api_router.get("/wallets")
 async def list_wallets(skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), sort: str = "balance_desc"):
     total = await db.wallets.count_documents({})
-    sort_spec = [("balance_usd", DESCENDING), ("created_at", ASCENDING)] if sort == "balance_desc" else [("created_at", ASCENDING)]
+    sort_spec = [("balance_usd", DESCENDING), ("id", ASCENDING)] if sort == "balance_desc" else [("created_at", ASCENDING), ("id", ASCENDING)]
     items = await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort(sort_spec).skip(skip).limit(limit).to_list(limit)
     return {"items": items, "total": total}
 
@@ -234,7 +236,7 @@ async def bulk_import_wallets(body: BulkImportIn):
         seen.add(key)
         to_insert.append({
             "id": str(uuid.uuid4()),
-            "label": f"Conta {item.derivation_index}",
+            "label": (item.label or "").strip() or f"Conta {item.derivation_index}",
             "address": addr,
             "address_key": key,
             "chain_type": "evm",
@@ -284,7 +286,7 @@ async def get_import_job(job_id: str):
 
 @api_router.post("/wallets/rescan", status_code=202)
 async def rescan_wallets():
-    wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).to_list(MAX_BULK_IMPORT)
+    wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).to_list(length=None)
     if not wallets:
         raise HTTPException(422, "Nenhuma carteira cadastrada.")
     job_id = str(uuid.uuid4())

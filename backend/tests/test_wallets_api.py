@@ -27,7 +27,7 @@ def created(s):
 
 @pytest.fixture(scope="module")
 def seeded(s):
-    ws = s.get(f"{API}/wallets", timeout=T).json()
+    ws = s.get(f"{API}/wallets", params={"limit":500}, timeout=T).json()["items"]
     evm = next((w for w in ws if w["address"].lower() == VITALIK.lower()), None)
     sol = next((w for w in ws if w["address"] == SOL_SEEDED), None)
     if not evm or not sol:
@@ -89,7 +89,7 @@ def test_crud_flow(s, created):
     created.append(w["id"])
     assert w["chain_type"] == "evm" and w["networks"] == ["eth-mainnet", "base-mainnet"]
     assert "_id" not in w
-    lst = s.get(f"{API}/wallets", timeout=T).json()
+    lst = s.get(f"{API}/wallets", params={"limit":500}, timeout=T).json()["items"]
     assert any(x["id"] == w["id"] for x in lst)
     # patch
     r = s.patch(f"{API}/wallets/{w['id']}", json={"label": "TEST_renamed", "networks": ["arb-mainnet"]}, timeout=T)
