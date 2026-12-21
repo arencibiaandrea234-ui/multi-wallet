@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Eye, EyeOff, KeyRound, ShieldAlert, Upload } from "lucide-react";
+import { Clock, Eye, EyeOff, KeyRound, ShieldAlert, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,6 +14,8 @@ import { saveAddressPhrases } from "@/lib/seedSession";
 
 const MAX_WALLETS = 8000;
 const POLL_MS = 1200;
+const MAX_QUEUE_ACTIVE = 10;
+const PAUSE_SECONDS = 45;
 
 function ImportResult({ progress, result, onViewWallets }) {
   if (!progress && !result) return null;
@@ -43,6 +45,57 @@ function ImportResult({ progress, result, onViewWallets }) {
   );
 }
 
+const QUEUE_LABELS = {
+  queued: "Na fila",
+  deriving: "Derivando frases…",
+  importing: "Enviando carteiras…",
+  checking: "Verificando saldos…",
+  done: "Concluído",
+  error: "Erro",
+};
+
+function QueueItemRow({ item, index, onRemove }) {
+  const pct = item.progress?.total ? ((item.progress.processed || 0) / item.progress.total) * 100 : item.progress?.pct || 0;
+  return (
+    <div className="rounded-2xl border border-border p-4" data-testid={`import-queue-item-${index}`}>
+      <div className="flex items-center justify-between gap-3">
+        <p className="truncate text-sm font-medium" data-testid={`import-queue-item-${index}-name`}>{item.name}</p>
+        <div className="flex items-center gap-3">
+          <span
+            className={`text-xs ${item.status === "error" ? "text-destructive" : item.status === "done" ? "text-emerald-400" : "text-muted-foreground"}`}
+            data-testid={`import-queue-item-${index}-status`}
+          >
+            {QUEUE_LABELS[item.status] || item.status}
+          </span>
+          {item.status === "queued" && (
+            <button type="button" onClick={() => onRemove(item.id)} data-testid={`import-queue-item-${index}-remove`} className="text-muted-foreground transition-colors hover:text-destructive" aria-label="Remover da fila">
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+      {(item.status === "deriving" || item.status === "importing" || item.status === "checking") && (
+        <div className="mt-3 space-y-1.5">
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>{item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
+            {item.progress?.with_balance !== undefined && <span>{item.progress.with_balance} com saldo</span>}
+          </div>
+          <Progress value={pct} />
+        </div>
+      )}
+      {item.status === "done" && item.result && (
+        <p className="mt-2 text-xs text-muted-foreground" data-testid={`import-queue-item-${index}-result`}>
+          {item.result.queued} importadas{item.result.duplicates ? `, ${item.result.duplicates} duplicadas` : ""}
+          {item.result.invalid ? `, ${item.result.invalid} inválidas` : ""}.
+        </p>
+      )}
+      {item.status === "error" && item.error && (
+        <p className="mt-2 text-xs text-destructive" data-testid={`import-queue-item-${index}-error`}>{item.error}</p>
+      )}
+    </div>
+  );
+}
+
 export default function ImportSeed() {
   const nav = useNavigate();
   const [tab, setTab] = useState("single");
@@ -55,13 +108,16 @@ export default function ImportSeed() {
   const [progress1, setProgress1] = useState(null);
   const [result1, setResult1] = useState(null);
 
-  // multi-phrase file state
+  // multi-file queue state
   const fileRef = useRef(null);
   const [bulkText, setBulkText] = useState("");
   const [reveal2, setReveal2] = useState(false);
-  const [busy2, setBusy2] = useState(false);
-  const [progress2, setProgress2] = useState(null);
-  const [result2, setResult2] = useState(null);
+  const [queue, setQueue] = useState([]);
+  const [pauseSecondsLeft, setPauseSecondsLeft] = useState(null);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const runningRef = useRef(false);
+  const activeCountRef = useRef(0);
 
   const wordCount = phrase.trim().split(/\s+/).filter(Boolean).length;
   const valid = wordCount === 12 && isValidMnemonic(phrase);
@@ -88,6 +144,7 @@ export default function ImportSeed() {
     return { validPhrases: valid, invalidLines: invalid, dupPhrases: dup };
   }, [lines]);
   const overCap = validPhrases.length > MAX_WALLETS;
+  const activeQueueCount = queue.filter((it) => it.status !== "done" && it.status !== "error").length;
 
   const poll = (jobId, onTick) =>
     new Promise((resolve, reject) => {
@@ -104,13 +161,115 @@ export default function ImportSeed() {
       tick();
     });
 
-  const onFile = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    setBulkText(text);
-    e.target.value = "";
+  const updateQueueItem = (id, patch) => {
+    if (patch.status === "done" || patch.status === "error") {
+      const current = queueRef.current.find((it) => it.id === id);
+      if (current && current.status !== "done" && current.status !== "error") {
+        activeCountRef.current = Math.max(0, activeCountRef.current - 1);
+      }
+    }
+    setQueue((q) => q.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   };
+
+  const pauseBeforeNext = async () => {
+    for (let s = PAUSE_SECONDS; s > 0; s--) {
+      setPauseSecondsLeft(s);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    setPauseSecondsLeft(null);
+  };
+
+  const processQueueItem = async (item) => {
+    updateQueueItem(item.id, { status: "deriving", progress: { label: "Lendo frases…" } });
+    const itemLines = splitPhraseLines(item.text);
+    const seen = new Set();
+    const valid = [];
+    let invalid = 0;
+    let dup = 0;
+    itemLines.forEach((l, lineIndex) => {
+      const w = l.split(" ").length;
+      if (w !== 12 || !isValidMnemonic(l)) {
+        invalid++;
+        return;
+      }
+      if (seen.has(l)) {
+        dup++;
+        return;
+      }
+      seen.add(l);
+      valid.push({ phrase: l, lineNumber: lineIndex + 1 });
+    });
+    if (valid.length === 0) {
+      updateQueueItem(item.id, { status: "error", error: "Nenhuma frase válida de 12 palavras encontrada neste arquivo." });
+      return;
+    }
+    const toProcess = valid.slice(0, MAX_WALLETS);
+    const batchTag = new Date().toISOString().slice(5, 16).replace("T", " ");
+    const entries = [];
+    for (let i = 0; i < toProcess.length; i++) {
+      entries.push({ phrase: toProcess[i].phrase, lineNumber: toProcess[i].lineNumber, address: deriveEvmAddressAt(toProcess[i].phrase, 0) });
+      if (i % 40 === 0) {
+        updateQueueItem(item.id, { progress: { label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 } });
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+    updateQueueItem(item.id, { status: "importing", progress: { label: `Enviando ${entries.length} carteiras…`, pct: 100 } });
+    let job_id, queued, duplicates, invalidCount;
+    try {
+      ({ job_id, queued, duplicates, invalid: invalidCount } = await api.bulkImport(
+        entries.map((en) => ({ address: en.address, derivation_index: 0, label: `Frase ${batchTag} L${en.lineNumber}` }))
+      ));
+    } catch (err) {
+      updateQueueItem(item.id, { status: "error", error: errMsg(err) });
+      return;
+    }
+    saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: en.phrase })));
+    const totalInvalid = invalidCount + invalid;
+    const totalDup = duplicates + dup;
+    updateQueueItem(item.id, { status: "checking", progress: { total: queued, processed: 0, status: queued ? "running" : "done" } });
+    try {
+      const job = queued ? await poll(job_id, (p) => updateQueueItem(item.id, { progress: p })) : await api.importJob(job_id);
+      updateQueueItem(item.id, { status: "done", progress: job, result: { queued, duplicates: totalDup, invalid: totalInvalid } });
+      toast.success(`${item.name}: importação concluída`);
+    } catch (err) {
+      updateQueueItem(item.id, { status: "error", error: errMsg(err) });
+    }
+  };
+
+  const runQueue = async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    try {
+      while (true) {
+        const next = queueRef.current.find((it) => it.status === "queued");
+        if (!next) break;
+        await processQueueItem(next);
+        if (queueRef.current.some((it) => it.status === "queued")) await pauseBeforeNext();
+      }
+    } finally {
+      runningRef.current = false;
+    }
+  };
+
+  const addToQueue = (name, text) => {
+    if (activeCountRef.current >= MAX_QUEUE_ACTIVE) {
+      toast.error(`Limite de ${MAX_QUEUE_ACTIVE} arquivos na fila ao mesmo tempo. Espere algum terminar para adicionar mais.`);
+      return;
+    }
+    activeCountRef.current += 1;
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setQueue((q) => [...q, { id, name, text, status: "queued", progress: null, result: null, error: null }]);
+    setTimeout(runQueue, 0);
+  };
+
+  const removeFromQueue = (id) => {
+    const item = queueRef.current.find((it) => it.id === id);
+    if (item && item.status !== "done" && item.status !== "error") {
+      activeCountRef.current = Math.max(0, activeCountRef.current - 1);
+    }
+    setQueue((q) => q.filter((it) => it.id !== id));
+  };
+  const clearFinishedFromQueue = () => setQueue((q) => q.filter((it) => it.status !== "done" && it.status !== "error"));
 
   const submitSingle = async (e) => {
     e.preventDefault();
@@ -140,43 +299,24 @@ export default function ImportSeed() {
     }
   };
 
-  const submitBulk = async (e) => {
+  const onFiles = async (e) => {
+    const files = Array.from(e.target.files || []);
+    for (const file of files) {
+      const text = await file.text();
+      addToQueue(file.name, text);
+    }
+    e.target.value = "";
+  };
+
+  const submitBulk = (e) => {
     e.preventDefault();
     if (validPhrases.length === 0) {
-      toast.error("Nenhuma frase válida encontrada no texto/arquivo.");
+      toast.error("Nenhuma frase válida encontrada no texto.");
       return;
     }
-    setBusy2(true);
-    setResult2(null);
-    try {
-      const toProcess = validPhrases.slice(0, MAX_WALLETS);
-      const batchTag = new Date().toISOString().slice(5, 16).replace("T", " ");
-      const entries = [];
-      for (let i = 0; i < toProcess.length; i++) {
-        entries.push({ phrase: toProcess[i].phrase, lineNumber: toProcess[i].lineNumber, address: deriveEvmAddressAt(toProcess[i].phrase, 0) });
-        if (i % 40 === 0) {
-          setProgress2({ label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 });
-          await new Promise((r) => setTimeout(r, 0));
-        }
-      }
-      setProgress2({ label: `Enviando ${entries.length} carteiras…`, pct: 100 });
-      const { job_id, queued, duplicates, invalid } = await api.bulkImport(
-        entries.map((en) => ({ address: en.address, derivation_index: 0, label: `Frase ${batchTag} L${en.lineNumber}` }))
-      );
-      saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: en.phrase })));
-      const totalInvalid = invalid + invalidLines;
-      const totalDup = duplicates + dupPhrases;
-      setProgress2({ total: queued, processed: 0, status: queued ? "running" : "done" });
-      const job = queued ? await poll(job_id, setProgress2) : await api.importJob(job_id);
-      setProgress2(job);
-      setResult2({ queued, duplicates: totalDup, invalid: totalInvalid, job });
-      setBulkText("");
-      toast.success("Importação concluída");
-    } catch (err) {
-      toast.error(errMsg(err));
-    } finally {
-      setBusy2(false);
-    }
+    const name = `Texto colado ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+    addToQueue(name, bulkText);
+    setBulkText("");
   };
 
   return (
@@ -249,14 +389,17 @@ export default function ImportSeed() {
         <TabsContent value="bulk" className="mt-6">
           <form onSubmit={submitBulk} className="space-y-6">
             <div className="space-y-2">
-              <Label>Arquivo .txt (uma frase de 12 palavras por linha)</Label>
-              <input ref={fileRef} type="file" accept=".txt" onChange={onFile} className="hidden" data-testid="import-seed-file-input" />
+              <Label>Até {MAX_QUEUE_ACTIVE} arquivos .txt (uma frase de 12 palavras por linha, cada um)</Label>
+              <input ref={fileRef} type="file" accept=".txt" multiple onChange={onFiles} className="hidden" data-testid="import-seed-file-input" />
               <Button type="button" variant="outline" className="w-full rounded-full gap-2" onClick={() => fileRef.current?.click()} data-testid="import-seed-file-button">
-                <Upload className="h-4 w-4" /> Carregar arquivo .txt
+                <Upload className="h-4 w-4" /> Carregar arquivos .txt
               </Button>
+              <p className="text-xs text-muted-foreground">
+                Pode selecionar vários de uma vez, ou ir adicionando aos poucos: cada arquivo é processado um de cada vez, com uma pausa de {PAUSE_SECONDS}s entre eles. Quando um termina e sai da fila, já dá pra colocar outro no lugar.
+              </p>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="bulk-phrases">Ou cole aqui, uma frase por linha</Label>
+              <Label htmlFor="bulk-phrases">Ou cole aqui, uma frase por linha (também entra na fila)</Label>
               <div className="relative">
                 <Textarea
                   id="bulk-phrases"
@@ -280,11 +423,36 @@ export default function ImportSeed() {
                 {overCap ? ` · só as primeiras ${MAX_WALLETS.toLocaleString("pt-BR")} serão importadas` : ""}
               </p>
             </div>
-            <Button type="submit" className="w-full rounded-full" data-testid="import-bulk-submit-button" disabled={validPhrases.length === 0 || busy2}>
-              {busy2 ? "Verificando saldos…" : `Importar ${Math.min(validPhrases.length, MAX_WALLETS)} frases`}
+            <Button type="submit" className="w-full rounded-full" data-testid="import-bulk-submit-button" disabled={validPhrases.length === 0 || activeQueueCount >= MAX_QUEUE_ACTIVE}>
+              Adicionar {Math.min(validPhrases.length, MAX_WALLETS)} frases à fila
             </Button>
           </form>
-          <ImportResult progress={progress2} result={result2} onViewWallets={() => nav("/")} />
+
+          {queue.length > 0 && (
+            <div className="mt-8 space-y-3" data-testid="import-queue">
+              <div className="flex items-center justify-between">
+                <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
+                  Fila de importação ({activeQueueCount}/{MAX_QUEUE_ACTIVE} ativos)
+                </p>
+                <button type="button" onClick={clearFinishedFromQueue} data-testid="import-queue-clear-finished" className="text-xs text-muted-foreground transition-colors hover:text-foreground">
+                  Limpar concluídos
+                </button>
+              </div>
+              {queue.map((item, idx) => (
+                <QueueItemRow key={item.id} item={item} index={idx} onRemove={removeFromQueue} />
+              ))}
+              {pauseSecondsLeft !== null && (
+                <p className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="import-queue-pause">
+                  <Clock className="h-3.5 w-3.5" /> Pausando {pauseSecondsLeft}s antes do próximo arquivo da fila…
+                </p>
+              )}
+              {queue.some((it) => it.status === "done") && (
+                <Button variant="outline" className="w-full rounded-full" data-testid="import-queue-view-wallets-button" onClick={() => nav("/")}>
+                  Ver carteiras importadas
+                </Button>
+              )}
+            </div>
+          )}
         </TabsContent>
       </Tabs>
     </div>

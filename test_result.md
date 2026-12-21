@@ -134,3 +134,35 @@ frontend:
 agent_communication:
     -agent: "testing"
     -message: "Settings page fully working. Settings password in DB is now 'novaSenha99' (changed during test)."
+
+frontend:
+  - task: "Multi-file import queue on /import 'Várias frases (arquivo .txt)' tab"
+    implemented: true
+    working: true
+    file: "frontend/src/pages/ImportSeed.jsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "Playwright: file input has `multiple`; 3 files -> rows 0-2 with names, counter 'X/10 ativos'; item0 -> Erro ('Nenhuma frase válida de 12 palavras...') instantly, then import-queue-pause 'Pausando 45s...' appears, item1 started after ~43s (one at a time + 45s pause confirmed); 4th file appended OK; over-cap files rejected with toast 'Limite de 10 arquivos na fila...' and not added; 'Limpar concluídos' removed errored rows (12->10); single tab renders; no console errors. Minor BUG: cap off-by-one — counter showed 11/10 ativos (cap allowed 11 active). Cause: updateQueueItem (lines ~164-174) decrements activeCountRef.current inside a setQueue updater (side effect in updater); React.StrictMode (index.js) double-invokes updaters in dev so ref is decremented twice per finished item -> ref lower than real active count. Fix: move decrement out of the updater (e.g. compute from queueRef/ derive active count from queue state) . Pasted-text path not tested (needs valid BIP39 phrases)."
+agent_communication:
+    -agent: "testing"
+    -message: "Queue flow works. One minor-to-moderate bug: cap off-by-one (11/10) due to activeCountRef decremented inside setQueue updater (double-run under StrictMode). Fix by deriving active count from queue state/queueRef instead of the ref."
+
+frontend:
+  - task: "Import queue 10-active cap fix (re-test)"
+    implemented: true
+    working: true
+    file: "frontend/src/pages/ImportSeed.jsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "12 files uploaded at once. Counter peaked at exactly 10/10 (never 11). Because file 1 errors instantly (before file 11 is read), it frees its slot, so 11 ROWS exist (1 Erro + 10 active) and the 12th is rejected with toast 'Limite de 10 arquivos na fila ao mesmo tempo...' - consistent with an active-file cap. Counter went 10 -> 9 (t=45s) -> 8 (t=90s), decreasing by exactly 1 per finished item, never negative. Adding 1 new file with free slots: accepted (8 -> 9 ativos, 12 rows). No console errors/warnings."
+agent_communication:
+    -agent: "testing"
+    -message: "10-cap fix verified: no off-by-one; counter correct. Note rows can exceed 10 only because finished (Erro/Concluído) rows don't count as active. No DB records created."

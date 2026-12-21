@@ -38,6 +38,13 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - `MAX_ENTRIES` em `seedSession.js` (mapa endereço→frase usado no modal "ver frase") também subiu de 5000 para 8000, para não perder a função de mostrar a frase de origem nas carteiras do topo da fila quando a importação é grande.
 - Tempo esperado: a verificação de saldo em segundo plano escala linearmente (cada chamada à Alchemy cobre só 2 carteiras, por causa do limite de 20 combinações endereço×rede); 8.000 carteiras podem levar dezenas de minutos rodando em segundo plano, sem travar a tela.
 
+### 2026-12-21 — Fila de até 10 arquivos na importação por frase
+- Pedido do usuário: poder adicionar vários arquivos (até 10) na aba "Várias frases (arquivo .txt)" sem esperar um terminar para começar o próximo, com pausa entre eles e resumo ao vivo na página inicial.
+- `/import`: a aba de arquivo virou uma fila (`ImportSeed.jsx`). Cada arquivo (ou texto colado, que também entra na fila) é processado um de cada vez — deriva, envia e verifica saldo —, com pausa de 45s antes do próximo. Itens concluídos ou com erro liberam a vaga na hora, então dá pra ir completando a fila enquanto ela roda (teto de 10 ativos ao mesmo tempo, não 10 no total histórico).
+- Cada item da fila mostra status (Na fila/Derivando/Enviando/Verificando saldos/Concluído/Erro), progresso e resultado; dá pra remover um item ainda não iniciado ou limpar os já concluídos.
+- A página inicial (`/`) já refletia isso automaticamente, pois lê direto do banco (contagem de pendentes/com saldo), sem precisar de mudança.
+- Bug corrigido durante o teste: StrictMode duplicava o decremento do contador de vagas ativas, deixando entrar um 11º arquivo; corrigido movendo o decremento para fora do updater do `setQueue`. Revalidado pelo agente de testes: teto de 10 respeitado, contador nunca negativo ou acima de 10.
+
 ## Backlog
 - P1: Login (painel hoje é aberto a quem tiver a URL).
 - P2: Labels diferenciados por frase importada (hoje sempre "Conta N", duas importações colidem no nome); iniciar verificação automática ao adicionar carteira manual; preço em BRL; Bitcoin/Litecoin via outra fonte; ocultar tokens spam.
