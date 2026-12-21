@@ -1,0 +1,29 @@
+{
+  "summary": "Iteration 6 (frontend only): tested auto-refresh of '/' from ImportQueueProvider. BLOCKER found and fixed: uploading ONE .txt file in the bulk tab left the queue item stuck at 'Na fila' forever. Nothing was imported, the indicator stayed at '0/1 arquivos' and '/' never updated. Reproduced 4 times. Pasting the same phrase in the textarea worked. RCA: onFiles does `await file.text()` and then calls addToQueue. Because that runs after an await, setQueue is not flushed before setTimeout(runQueue, 0). runQueue reads queueRef.current (still without the item), finds nothing queued and exits. With 2+ files the second call picked up the first, which hid the bug in iteration 5. Fix: addToQueue now sets queueRef.current synchronously before setQueue. After the fix, auto-refresh WORKS. Run 1 (one.txt, 1 phrase): on '/' with no reload, the note went from '0 carteiras · 0 com saldo.' to '1 carteiras · 0 com saldo · 1 ainda não verificadas.' at about 1.0s, then to '1 carteiras · 0 com saldo.' at about 1.7s. wallets-table got 1 row and import-running-indicator disappeared. Run 2 (40 phrases): 1 to 41 wallets in about 1.7s and 41 table rows. The indicator was gone at about 4.7s. Refetches of portfolio and wallets-page happened at about 1.3s (poll, throttled) and 3.9s (forced on done). The bulk tab has no account-count field: 1 phrase gives 1 wallet at index 0. Regression OK: paste in bulk, 2-file queue with the 45s countdown ('1/2 arquivos · próximo em 41s'), single tab with 5 accounts ('5 carteiras importadas'), filters, toast. Regression GAP: the single-phrase tab does not invalidate ['portfolio']/['wallets-page']. After importing 5 accounts, '/' still showed 41 wallets (staleTime 60s). The 'Zeradas' filter showed 46 rows while 'Todas' showed 41 (stale cache).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ImportQueueProvider.addToQueue / ImportSeed.onFiles", "issue": "A single uploaded .txt file stayed queued forever because of a race between the stale queueRef and setTimeout(runQueue). FIXED by the testing agent; the main agent should review the fix.", "selector": "[data-testid=import-queue-item-0-status]", "priority": "CRITICAL (fixed)"}
+    ],
+    "integration_issues": [
+      {"flow": "Single-phrase import (import-tab-single) -> '/'", "issue": "submitSingle does not invalidate the ['portfolio'] and ['wallets-page'] queries. '/' showed the old count (41 instead of 46) after a 5-account import. Filter pages also disagreed: Zeradas 46 vs Todas 41.", "affected_selectors": ["[data-testid=portfolio-note]", "[data-testid=wallets-table]"]}
+    ],
+    "design_issues": [{"screen": "/ portfolio-note", "issues": ["Wrong plural: '1 carteiras' should be '1 carteira'"]}]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Review and keep the queueRef sync fix in addToQueue (/app/frontend/src/lib/importQueueStore.js)",
+    "In ImportSeed submitSingle (on done/error), call qc.invalidateQueries for ['portfolio'] and ['wallets-page'], or reuse refreshData from the provider",
+    "Optional: pluralize 'carteira/carteiras'"
+  ],
+  "critical_code_review_comments": [
+    "queueRef.current = queue at render time is unsafe for code that reads it right after setState in async contexts. updateQueueItem has the same pattern, but it only reads existing items, so the risk is low.",
+    "refreshData(false) is called on every poll tick (1.2s) and is throttled to 5s. That is fine."
+  ],
+  "updated_files": ["/app/frontend/src/lib/importQueueStore.js"],
+  "success_rate": {"backend": "N/A", "frontend": "90% (auto-refresh works after the fix; single-tab refresh gap)"},
+  "seed_data_creation": "Created 46 wallets (test phrase, 40 random phrases, 5 single-tab accounts). All deleted by id with DELETE /api/wallets/{id}. The bulk DELETE /api/wallets was NOT used, per the no-unfiltered-delete rule. The DB ends with 0 wallets (it was empty at start).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Navigate with in-app links (app-logo-link, portfolio-import-seed-link); page.goto loses the queue. Upload with set_input_files on [data-testid=import-seed-file-input]; this auto-enqueues, and there is no submit for files. Each phrase yields 1 wallet; the same phrase again is a duplicate."
+}

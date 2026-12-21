@@ -144,7 +144,11 @@ export function ImportQueueProvider({ children }) {
     }
     activeCountRef.current += 1;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    setQueue((q) => [...q, { id, name, text, status: "queued", progress: null, result: null, error: null }]);
+    const newItem = { id, name, text, status: "queued", progress: null, result: null, error: null };
+    // Keep the ref in sync right away: when called after an await (e.g. file.text()), React may not
+    // re-render before the setTimeout below fires, and runQueue would not see the new item.
+    queueRef.current = [...queueRef.current, newItem];
+    setQueue((q) => [...q, newItem]);
     setTimeout(runQueue, 0);
   };
 

@@ -59,3 +59,8 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - `ImportIndicator` no header (App.js): em qualquer página mostra "Importação em andamento · X/Y arquivos" (+ contagem da pausa de 45s) enquanto a fila tiver itens ativos; clica → /import (abre direto na aba de arquivos se houver fila); some ao terminar.
 - `GET /api/wallets/export.csv?balance=funded|all` (padrão: só com saldo): CSV com BOM, colunas nome,endereco,tipo,origem,indice_derivacao,saldo_usd,verificado_em; protegido contra injeção de fórmula; nunca inclui frases. Botão "Exportar CSV" em `/`.
 - Testado via testing agent (iteration_5): backend 12/12, frontend OK; corrigido overflow mobile da barra de botões.
+
+### 2026-12-21 — Atualização automática do painel durante importação
+- `ImportQueueProvider` invalida `portfolio` e `wallets-page` a cada poll (throttle 5s) e ao terminar/errar cada item da fila — `/` atualiza sozinha.
+- Bug corrigido (achado pelo testing agent, iteration_6): 1 único arquivo .txt ficava preso em "Na fila"; `addToQueue` agora sincroniza `queueRef` antes do `setQueue`.
+- Redes verificadas (conferido com a chave real): Ethereum, Base, Arbitrum, Optimism, Polygon, BNB, Avalanche (importação por frase) + Solana (só carteiras Solana adicionadas manualmente; frase de 12 palavras deriva só endereços EVM).
