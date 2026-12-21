@@ -1,0 +1,34 @@
+{
+  "summary": "Iteration 3: tested the new multi-phrase .txt import tab, the per-item label on bulk-import, the single-phrase flow regression, and the address-keyed phrase modal mapping. Everything requested works. Backend: test_bulk_import.py 9/9 passed; new test_bulk_label.py 3/3 passed. Frontend: pasting 1008 concatenated words into the single-phrase field shows '1008 / 12 palavras', keeps submit disabled and does not crash (customer case reproduced; the new tab handles it). Loaded a mixed .txt file with CRLF line endings, a blank line, one upper-case/padded valid line, an 11-word line, a bad-checksum line and an exact duplicate line. Summary showed '6 linhas · 3 frases válidas · 2 inválidas (ignoradas) · 1 repetidas (ignoradas)' and the button read 'Importar 3 frases'. The bulk-import POST body held only address/derivation_index:0/label 'Frase 1..3'; no phrase appeared in any /api request URL or body. The result card showed '3 carteiras importadas, 1 já existiam/duplicadas, 2 inválidas ignoradas'. /wallets showed labels Frase 1/2/3. Re-importing the same phrases showed 0 imported and 3 duplicates. The single-phrase flow with count=3 gave labels Conta 0/1/2. The sessionStorage map matched independently derived (ethers, Node) address->phrase pairs exactly. Zero-balance row click shows the toast 'Esta carteira está com saldo zero.' and no modal. The random phrases hold no funds, so I faked balance_usd>0 for every row with a Playwright route on GET /api/wallets. All 6 seed wallets (3 single-phrase accounts and 3 'Frase' wallets, all in one session) showed exactly their own phrase and the right derivation path. The manual wallet (0xd8dA…6045) showed 'Carteira adicionada manualmente' with no phrase. Real-balance check for the manual wallet was not reached: its balance was still 'verificando…' when clicked. Load test: a 1000-phrase file (backend POST mocked so Alchemy was not hit with 1000 wallets) was summarized in 0.3s; deriving took about 11s with live 'Derivando X de 1000…' progress, and 1000 addresses were sent with labels Frase 1..Frase 1000. All test wallets were deleted by id afterwards; DB is back to 0 wallets.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/wallets/bulk-import", "issue": "The label field is not sanitized beyond strip and max_length=60. A whitespace-only label correctly falls back to 'Conta N', and labels are rendered as plain React text, so there is no XSS. Noted only for consistency with WalletIn's pattern=\\S."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/import bulk tab", "issues": ["Labels 'Frase N' restart at 1 for every file. Importing a second, different file creates another 'Frase 1', 'Frase 2', etc., which collide with the first file's labels in /wallets. Suggest prefixing with the file name or date, or continuing the numbering.", "'Frase N' is numbered by position among valid phrases, not by line number in the file. With invalid lines mixed in, users cannot map a wallet back to its source line. Suggest using the line number.", "Grammar: '1 repetidas', '1 inválidas', '1 linhas' should be singular when the count is 1."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_bulk_import.py", "/app/backend/tests/test_bulk_label.py", "/app/test_reports/pytest/pytest_iter3.xml"],
+  "action_items": [
+    "Optional: make 'Frase N' labels unique across imports and/or use the file line number",
+    "Optional: singular/plural handling in the bulk summary and the result card",
+    "Optional: wrap the per-line validation loop in ImportSeed.jsx in useMemo([bulkText]). It currently re-validates every line on every render, including each progress tick: about 0.1s per keystroke with 1000 lines, and it would grow with 2000."
+  ],
+  "critical_code_review_comments": [
+    "ImportSeed.jsx: phrase validation (lines/validPhrases/invalidLines loop) runs on every render, including during the setProgress2 ticks while deriving. It should be memoized.",
+    "ImportSeed.jsx: saveAddressPhrases runs only after the bulkImport POST succeeds. This is correct, since a failed import stores nothing. If an import is fully duplicate, the phrases are still saved, so the modal works again after a re-import. Good.",
+    "submitBulk derivation runs on the main thread. 1000 phrases took about 11s and yielded every 40 items; 2000 would take about 20-25s. Acceptable, but a Web Worker would keep the UI smoother.",
+    "seedSession MAX_ENTRIES=5000 evicts by insertion order. Fine."
+  ],
+  "updated_files": ["/app/backend/tests/test_bulk_label.py"],
+  "success_rate": {"backend": "100% (12/12)", "frontend": "100% of requested flows"},
+  "seed_data_creation": "Created 7 wallets via UI (3 'Frase', 3 'Conta', 1 TEST_Manual Vitalik) plus a few random addresses via pytest. All were deleted by id; DB ends with 0 wallets.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Test phrases are generated with /app/frontend/node_modules/ethers Wallet.createRandom() in Node (see /tmp/t3/gen.js; /tmp is not persistent). The phrase modal opens only when balance_usd>0. Fake it with page.route on '**/api/wallets?*' to test mapping for unfunded seed wallets. sessionStorage is per tab, so do the import and the /wallets checks in the same Playwright run. The manual-wallet network chip testid is add-wallet-network-chip-eth-mainnet."
+}

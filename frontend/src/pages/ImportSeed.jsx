@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Eye, EyeOff, KeyRound, ShieldAlert, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -66,24 +66,27 @@ export default function ImportSeed() {
   const wordCount = phrase.trim().split(/\s+/).filter(Boolean).length;
   const valid = wordCount === 12 && isValidMnemonic(phrase);
 
-  const lines = splitPhraseLines(bulkText);
-  const validPhrases = [];
-  const seenPhrases = new Set();
-  let invalidLines = 0;
-  let dupPhrases = 0;
-  for (const l of lines) {
-    const w = l.split(" ").length;
-    if (w !== 12 || !isValidMnemonic(l)) {
-      invalidLines++;
-      continue;
-    }
-    if (seenPhrases.has(l)) {
-      dupPhrases++;
-      continue;
-    }
-    seenPhrases.add(l);
-    validPhrases.push(l);
-  }
+  const lines = useMemo(() => splitPhraseLines(bulkText), [bulkText]);
+  const { validPhrases, invalidLines, dupPhrases } = useMemo(() => {
+    const valid = [];
+    const seen = new Set();
+    let invalid = 0;
+    let dup = 0;
+    lines.forEach((l, lineIndex) => {
+      const w = l.split(" ").length;
+      if (w !== 12 || !isValidMnemonic(l)) {
+        invalid++;
+        return;
+      }
+      if (seen.has(l)) {
+        dup++;
+        return;
+      }
+      seen.add(l);
+      valid.push({ phrase: l, lineNumber: lineIndex + 1 });
+    });
+    return { validPhrases: valid, invalidLines: invalid, dupPhrases: dup };
+  }, [lines]);
   const overCap = validPhrases.length > MAX_WALLETS;
 
   const poll = (jobId, onTick) =>
@@ -147,9 +150,10 @@ export default function ImportSeed() {
     setResult2(null);
     try {
       const toProcess = validPhrases.slice(0, MAX_WALLETS);
+      const batchTag = new Date().toISOString().slice(5, 16).replace("T", " ");
       const entries = [];
       for (let i = 0; i < toProcess.length; i++) {
-        entries.push({ phrase: toProcess[i], address: deriveEvmAddressAt(toProcess[i], 0), index: i });
+        entries.push({ phrase: toProcess[i].phrase, lineNumber: toProcess[i].lineNumber, address: deriveEvmAddressAt(toProcess[i].phrase, 0) });
         if (i % 40 === 0) {
           setProgress2({ label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 });
           await new Promise((r) => setTimeout(r, 0));
@@ -157,7 +161,7 @@ export default function ImportSeed() {
       }
       setProgress2({ label: `Enviando ${entries.length} carteiras…`, pct: 100 });
       const { job_id, queued, duplicates, invalid } = await api.bulkImport(
-        entries.map((en) => ({ address: en.address, derivation_index: 0, label: `Frase ${en.index + 1}` }))
+        entries.map((en) => ({ address: en.address, derivation_index: 0, label: `Frase ${batchTag} L${en.lineNumber}` }))
       );
       saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: en.phrase })));
       const totalInvalid = invalid + invalidLines;
@@ -270,9 +274,9 @@ export default function ImportSeed() {
                 </button>
               </div>
               <p className="text-xs text-muted-foreground" data-testid="bulk-phrases-summary">
-                {lines.length} linhas · {validPhrases.length} frases válidas
-                {invalidLines ? ` · ${invalidLines} inválidas (ignoradas)` : ""}
-                {dupPhrases ? ` · ${dupPhrases} repetidas (ignoradas)` : ""}
+                {lines.length} {lines.length === 1 ? "linha" : "linhas"} · {validPhrases.length} {validPhrases.length === 1 ? "frase válida" : "frases válidas"}
+                {invalidLines ? ` · ${invalidLines} ${invalidLines === 1 ? "inválida" : "inválidas"} (ignorada${invalidLines === 1 ? "" : "s"})` : ""}
+                {dupPhrases ? ` · ${dupPhrases} ${dupPhrases === 1 ? "repetida" : "repetidas"} (ignorada${dupPhrases === 1 ? "" : "s"})` : ""}
                 {overCap ? ` · só as primeiras ${MAX_WALLETS.toLocaleString("pt-BR")} serão importadas` : ""}
               </p>
             </div>
