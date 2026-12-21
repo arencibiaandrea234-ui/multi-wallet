@@ -19,3 +19,16 @@ export const api = {
   rescan: () => http.post("/wallets/rescan").then((r) => r.data),
   importJob: (id) => http.get(`/import-jobs/${id}`).then((r) => r.data),
 };
+
+const authHeader = (token) => ({ headers: { "X-Settings-Token": token } });
+
+export const settingsApi = {
+  status: () => http.get("/settings/status").then((r) => r.data),
+  createPassword: (password) => http.post("/settings/password", { password }).then((r) => r.data),
+  login: (password) => http.post("/settings/login", { password }).then((r) => r.data),
+  logout: (token) => http.post("/settings/logout", {}, authHeader(token)).then((r) => r.data),
+  changePassword: (token, current_password, new_password) =>
+    http.post("/settings/change-password", { current_password, new_password }, authHeader(token)).then((r) => r.data),
+  getAlchemyKey: (token) => http.get("/settings/alchemy-key", authHeader(token)).then((r) => r.data),
+  setAlchemyKey: (token, api_key) => http.put("/settings/alchemy-key", { api_key }, authHeader(token)).then((r) => r.data),
+};

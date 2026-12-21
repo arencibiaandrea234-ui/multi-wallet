@@ -15,7 +15,10 @@ from fastapi import HTTPException
 import alchemy
 from alchemy import AlchemyError
 import uuid
-from datetime import datetime, timezone
+import secrets as secrets_lib
+import bcrypt
+from fastapi import Header
+from datetime import datetime, timezone, timedelta
 
 
 ROOT_DIR = Path(__file__).parent
@@ -43,6 +46,9 @@ INDEXES: dict[str, list[IndexModel]] = {
     "status_checks": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("timestamp", DESCENDING)], name="timestamp_desc"),
+    ],
+    "app_settings": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
     ],
 }
 
@@ -106,6 +112,47 @@ async def get_status_checks(limit: int = Query(20, ge=1, le=100)):
 CACHE_TTL_SECONDS = 300
 EVM_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "evm"]
 MAX_BULK_IMPORT = 2000
+SETTINGS_ID = "app_settings"
+SETTINGS_SESSION_TTL_MINUTES = 120
+
+
+class SettingsPasswordCreate(BaseModel):
+    password: str = Field(min_length=4, max_length=100)
+
+
+class SettingsLoginIn(BaseModel):
+    password: str = Field(min_length=1, max_length=100)
+
+
+class SettingsPasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=100)
+    new_password: str = Field(min_length=4, max_length=100)
+
+
+class AlchemyKeyIn(BaseModel):
+    api_key: str = Field(min_length=10, max_length=200)
+
+
+async def _get_settings_doc() -> dict:
+    doc = await db.app_settings.find_one({"id": SETTINGS_ID}, {"_id": 0})
+    return doc or {"id": SETTINGS_ID, "password_hash": None, "session_token": None, "session_expires_at": None, "alchemy_api_key": None}
+
+
+async def _require_settings_session(x_settings_token: Optional[str]) -> None:
+    doc = await _get_settings_doc()
+    if not doc.get("password_hash"):
+        raise HTTPException(401, "Defina uma senha de configurações primeiro.")
+    if not x_settings_token or x_settings_token != doc.get("session_token"):
+        raise HTTPException(401, "Sessão inválida. Faça login novamente.")
+    expires = doc.get("session_expires_at")
+    if not expires or datetime.now(timezone.utc) > datetime.fromisoformat(expires):
+        raise HTTPException(401, "Sessão expirada. Faça login novamente.")
+
+
+async def _load_alchemy_override() -> None:
+    doc = await db.app_settings.find_one({"id": SETTINGS_ID}, {"_id": 0, "alchemy_api_key": 1})
+    if doc and doc.get("alchemy_api_key"):
+        os.environ["ALCHEMY_API_KEY"] = doc["alchemy_api_key"]
 
 
 class WalletIn(BaseModel):
@@ -438,6 +485,77 @@ async def portfolio():
         "oldest_fetch": oldest_fetch,
     }
 
+
+@api_router.get("/settings/status")
+async def settings_status():
+    doc = await _get_settings_doc()
+    return {"password_set": bool(doc.get("password_hash"))}
+
+
+@api_router.post("/settings/password", status_code=201)
+async def create_settings_password(body: SettingsPasswordCreate):
+    doc = await _get_settings_doc()
+    if doc.get("password_hash"):
+        raise HTTPException(409, "Senha já configurada. Use a troca de senha.")
+    password_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+    await db.app_settings.update_one({"id": SETTINGS_ID}, {"$set": {"id": SETTINGS_ID, "password_hash": password_hash}}, upsert=True)
+    return {"password_set": True}
+
+
+@api_router.post("/settings/login")
+async def settings_login(body: SettingsLoginIn):
+    doc = await _get_settings_doc()
+    if not doc.get("password_hash") or not bcrypt.checkpw(body.password.encode(), doc["password_hash"].encode()):
+        raise HTTPException(401, "Senha incorreta.")
+    token = secrets_lib.token_urlsafe(32)
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=SETTINGS_SESSION_TTL_MINUTES)).isoformat()
+    await db.app_settings.update_one({"id": SETTINGS_ID}, {"$set": {"session_token": token, "session_expires_at": expires}})
+    return {"token": token, "expires_at": expires}
+
+
+@api_router.post("/settings/logout")
+async def settings_logout(x_settings_token: Optional[str] = Header(default=None)):
+    await db.app_settings.update_one({"id": SETTINGS_ID}, {"$set": {"session_token": None, "session_expires_at": None}})
+    return {"ok": True}
+
+
+@api_router.post("/settings/change-password")
+async def change_settings_password(body: SettingsPasswordChange, x_settings_token: Optional[str] = Header(default=None)):
+    await _require_settings_session(x_settings_token)
+    doc = await _get_settings_doc()
+    if not bcrypt.checkpw(body.current_password.encode(), doc["password_hash"].encode()):
+        raise HTTPException(401, "Senha atual incorreta.")
+    new_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    await db.app_settings.update_one({"id": SETTINGS_ID}, {"$set": {"password_hash": new_hash, "session_token": None, "session_expires_at": None}})
+    return {"ok": True}
+
+
+@api_router.get("/settings/alchemy-key")
+async def get_alchemy_key_status(x_settings_token: Optional[str] = Header(default=None)):
+    await _require_settings_session(x_settings_token)
+    doc = await _get_settings_doc()
+    custom = doc.get("alchemy_api_key")
+    current = custom or os.environ.get("ALCHEMY_API_KEY", "")
+    preview = f"••••{current[-4:]}" if current else None
+    return {"configured": bool(current), "preview": preview, "custom": bool(custom)}
+
+
+@api_router.put("/settings/alchemy-key")
+async def set_alchemy_key(body: AlchemyKeyIn, x_settings_token: Optional[str] = Header(default=None)):
+    await _require_settings_session(x_settings_token)
+    api_key = body.api_key.strip()
+    try:
+        await alchemy.test_api_key(api_key)
+    except AlchemyError as e:
+        raise HTTPException(422, f"Chave inválida: {e.message}")
+    await db.app_settings.update_one(
+        {"id": SETTINGS_ID},
+        {"$set": {"alchemy_api_key": api_key, "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    os.environ["ALCHEMY_API_KEY"] = api_key
+    return {"configured": True, "preview": f"••••{api_key[-4:]}"}
+
+
 # Include the router in the main app
 app.include_router(api_router)
 
@@ -460,6 +578,7 @@ logger = logging.getLogger(__name__)
 @app.on_event("startup")
 async def start_index_build():
     app.state.index_task = asyncio.create_task(ensure_indexes())  # background: a big index build must not block boot
+    await _load_alchemy_override()
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

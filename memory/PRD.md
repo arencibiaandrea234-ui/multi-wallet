@@ -24,6 +24,14 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - `yarn install` no frontend (craco faltava) e `pip install -r requirements.txt` no backend; backend e frontend reiniciados e voltaram a rodar via supervisor.
 - Testado via testing_agent: 53/54 verificações de regressão do backend passaram (a única "falha" foi variação normal de preço entre duas chamadas). Nenhuma mudança de código/funcionalidade foi feita.
 
+### 2026-12-21 — Página /settings: trocar a chave Alchemy pelo próprio painel
+- Usuário pediu um lugar dentro do app para trocar a `ALCHEMY_API_KEY` sem precisar do agente, com senha para proteger o acesso (antes só existia o atalho "Editar segredos" da plataforma).
+- `/settings`: primeiro acesso pede para criar uma senha (bcrypt, guardada em `app_settings` no Mongo); acessos seguintes pedem login; sessão por token em sessionStorage (2h ou até fechar a aba/"Sair").
+- Autenticado: mostra a chave atual mascarada (`••••XXXX`), campo para colar uma chave nova (testada contra a Alchemy via `eth_blockNumber` antes de salvar — chave inválida não é salva), e formulário para trocar a senha.
+- A chave nova é salva no Mongo e aplicada em `os.environ["ALCHEMY_API_KEY"]` na hora (sem restart); no boot do servidor, se houver chave customizada salva, ela sobrescreve a da plataforma.
+- Testado via frontend testing agent: fluxo completo (criar senha, validação de senhas diferentes, login errado/certo, chave inválida rejeitada, logout, troca de senha) passou sem bugs.
+- Registro de senha foi limpo ao final dos testes — o usuário cria a própria senha no primeiro acesso a `/settings`.
+
 ## Backlog
 - P1: Login (painel hoje é aberto a quem tiver a URL).
 - P2: Labels diferenciados por frase importada (hoje sempre "Conta N", duas importações colidem no nome); iniciar verificação automática ao adicionar carteira manual; preço em BRL; Bitcoin/Litecoin via outra fonte; ocultar tokens spam.

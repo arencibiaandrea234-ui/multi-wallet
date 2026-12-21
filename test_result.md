@@ -117,3 +117,20 @@ backend:
 agent_communication:
     -agent: "testing"
     -message: "Backend regression complete, all working. DB cleaned (0 wallets)."
+
+frontend:
+  - task: "Settings page (password gate + Alchemy key management)"
+    implemented: true
+    working: true
+    file: "frontend/src/pages/Settings.jsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "All 10 steps pass via Playwright: header link, create-password (mismatch toast, success), login form auto-appears and after reload, wrong pw toast 'Senha incorreta.', authenticated view with masked preview '••••Kkcy', invalid key -> 'Chave inválida: chave recusada pela Alchemy.' and preview unchanged, logout, home/add-wallet dialog still work, change password -> logs out, old pw rejected, new pw 'novaSenha99' works. Only console errors are expected 401/422 resource loads. NOTE: settings password in DB is now 'novaSenha99'."
+
+agent_communication:
+    -agent: "testing"
+    -message: "Settings page fully working. Settings password in DB is now 'novaSenha99' (changed during test)."

@@ -57,6 +57,20 @@ def _key() -> str:
     return os.environ["ALCHEMY_API_KEY"]
 
 
+async def test_api_key(api_key: str) -> None:
+    url = f"https://eth-mainnet.g.alchemy.com/v2/{api_key}"
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}
+    async with httpx.AsyncClient(timeout=15) as client:
+        resp = await client.post(url, json=payload)
+    if resp.status_code in (401, 403):
+        raise AlchemyError("chave recusada pela Alchemy.", 401)
+    if resp.status_code >= 400:
+        raise AlchemyError("não foi possível validar a chave agora.", 502)
+    data = resp.json()
+    if "error" in data:
+        raise AlchemyError(data["error"].get("message", "chave inválida."), 401)
+
+
 async def _request(method: str, url: str, *, json=None):
     for attempt in range(3):
         try:
