@@ -1,0 +1,29 @@
+{
+  "summary": "Iteration 4: verified the page consolidation (card grid replaced by a single filterable table on /) and the new GET /api/wallets?balance=all|funded|zero filter. All requested flows pass. Backend: new test_balance_filter.py 6 passed, 1 skipped (Vitalik balance not yet computed, since a manual wallet has no auto balance check). Funded was verified separately after a rescan (TEST_Vit US$9,121 appeared only in funded). Regression test_bulk_import.py + test_bulk_label.py 12/12 passed. Frontend: / shows the summary header, one wallets-table and no card grid. The filters Todas/Com saldo/Zeradas return 3/1/2 rows with the correct aria-pressed state. Never-checked wallets (balance_checked_at null) appear under Zeradas. Pagination (mocked total=120) shows 1/3 -> 2/3 -> 3/3; Anterior/Próxima disable at the ends; switching filter resets to page 1 (skip=0 sent). A zero-balance row click shows the toast 'Esta carteira está com saldo zero.' and no modal. A manual funded wallet shows the 'nenhuma frase associada' message. Seed wallets (balance faked >0 via route) show 'test test ... junk' with paths m/44'/60'/0'/0/0 and /1, matching addresses 0xf39F…2266 and 0x7099…79C8. /wallets redirects to /. The row arrow link opens /wallets/:id with Ativos/Movimentações working, and does not trigger the modal. 'Verificar saldos' starts a rescan and the balances update. 'Limpar carteiras' cancel keeps the rows; confirm removes all, clears sessionStorage seedAddressMap, and disables both buttons. /import single and bulk tabs both work; 'Ver carteiras importadas' navigates to /. Mobile 390px layout is fine. DB ends empty (0 wallets).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/wallets", "issue": "An unknown balance value (e.g. ?balance=bogus) is silently treated as 'all' (200). Consider Literal['all','funded','zero'] so invalid values return 422."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_balance_filter.py", "/app/test_reports/pytest/pytest_iter4.xml"],
+  "action_items": [
+    "Optional: validate the balance query param with a Literal/enum so it returns 422 for invalid values"
+  ],
+  "critical_code_review_comments": [
+    "WalletsList: the queryKey includes page+filter and global staleTime is 60s, so switching back to a filter shows cached data for up to 60s. That is acceptable, since rescan/clear invalidate the cache.",
+    "A manually added wallet gets no automatic balance check (stays 'verificando…' until Atualizar/Verificar saldos or a detail-page visit). This behavior predates this round but is worth noting for UX.",
+    "Backend hot-reload kills in-flight background scan jobs (dev only)."
+  ],
+  "updated_files": ["/app/backend/tests/test_balance_filter.py"],
+  "success_rate": {"backend": "100% (18 passed, 1 skipped)", "frontend": "100% of requested flows"},
+  "seed_data_creation": "Created via API/UI: 5 random TEST_F wallets (pytest, deleted by id), TEST_Vit (manual Vitalik), the Hardhat Conta 0/1, and one 'abandon...about' bulk wallet. All were removed by the UI 'Limpar carteiras' test (the DB held only these test wallets; it was empty at start). Final DB: 0 wallets.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "The phrase modal opens only when balance_usd>0. To test seed mapping, intercept '**/api/wallets?*' with page.route and set balance_usd>0. Set the route before the query is fetched, because staleTime=60s otherwise serves the cache. sessionStorage is per browser run, so import and check in the same run. Run pytest with '-n 0' for module-scoped fixtures. Bulk labels are now 'Frase MM-DD HH:MM L<line>'."
+}
