@@ -1,4 +1,5 @@
 import { createContext, useContext, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errMsg } from "@/lib/api";
 import { deriveEvmAddressAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
@@ -14,6 +15,15 @@ const ImportQueueContext = createContext(null);
 // Lives above <Routes> in App.js so the queue keeps running and keeps its state
 // when the user navigates away from /import and comes back later.
 export function ImportQueueProvider({ children }) {
+  const qc = useQueryClient();
+  const lastRefreshRef = useRef(0);
+  const refreshData = (force) => {
+    const now = Date.now();
+    if (!force && now - lastRefreshRef.current < 5000) return;
+    lastRefreshRef.current = now;
+    qc.invalidateQueries({ queryKey: ["portfolio"] });
+    qc.invalidateQueries({ queryKey: ["wallets-page"] });
+  };
   const [queue, setQueue] = useState([]);
   const [pauseSecondsLeft, setPauseSecondsLeft] = useState(null);
   const queueRef = useRef(queue);
@@ -42,6 +52,7 @@ export function ImportQueueProvider({ children }) {
       if (current && current.status !== "done" && current.status !== "error") {
         activeCountRef.current = Math.max(0, activeCountRef.current - 1);
       }
+      refreshData(true);
     }
     setQueue((q) => q.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   };
@@ -103,7 +114,7 @@ export function ImportQueueProvider({ children }) {
     const totalDup = duplicates + dup;
     updateQueueItem(item.id, { status: "checking", progress: { total: queued, processed: 0, status: queued ? "running" : "done" } });
     try {
-      const job = queued ? await poll(job_id, (p) => updateQueueItem(item.id, { progress: p })) : await api.importJob(job_id);
+      const job = queued ? await poll(job_id, (p) => { updateQueueItem(item.id, { progress: p }); refreshData(false); }) : await api.importJob(job_id);
       updateQueueItem(item.id, { status: "done", progress: job, result: { queued, duplicates: totalDup, invalid: totalInvalid } });
       toast.success(`${item.name}: importação concluída`);
     } catch (err) {
