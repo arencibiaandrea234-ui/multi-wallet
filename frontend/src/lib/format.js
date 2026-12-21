@@ -1,7 +1,7 @@
 export const usd = (v) =>
   v === null || v === undefined
     ? "—"
-    : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: v < 1 ? 6 : 2 }).format(v);
+    : new Intl.NumberFormat("pt-BR", { style: "currency", currency: "USD", maximumFractionDigits: v < 1 ? 6 : 2 }).format(v);
 
 export const shortAddr = (a, n = 6) => (a && a.length > 2 * n + 2 ? `${a.slice(0, n)}…${a.slice(-4)}` : a || "");
 

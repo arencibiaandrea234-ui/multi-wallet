@@ -1,11 +1,12 @@
 import { Link } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { RefreshCw, AlertTriangle, ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddWalletDialog } from "@/components/AddWalletDialog";
 import { AssetsTable } from "@/components/AssetsTable";
-import { api } from "@/lib/api";
+import { api, errMsg } from "@/lib/api";
 import { dateFmt, netName, shortAddr, usd } from "@/lib/format";
 
 const WalletCard = ({ row, i }) => {
@@ -46,11 +47,14 @@ const WalletCard = ({ row, i }) => {
 export default function Overview() {
   const qc = useQueryClient();
   const { data, isLoading, isFetching, isError } = useQuery({ queryKey: ["portfolio"], queryFn: () => api.portfolio(false) });
-  const refresh = async () => {
-    const fresh = await api.portfolio(true);
-    qc.setQueryData(["portfolio"], fresh);
-    qc.invalidateQueries({ queryKey: ["assets"] });
-  };
+  const refreshM = useMutation({
+    mutationFn: () => api.portfolio(true),
+    onSuccess: (fresh) => {
+      qc.setQueryData(["portfolio"], fresh);
+      qc.invalidateQueries({ queryKey: ["assets"] });
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
   const maxNet = Math.max(1, ...(data?.by_network || []).map((n) => n.value_usd));
 
   return (
@@ -69,9 +73,9 @@ export default function Overview() {
               {data?.oldest_fetch ? ` Dados de ${dateFmt(data.oldest_fetch)}.` : ""}
             </p>
           </div>
-          <div className="flex gap-3">
-            <Button variant="outline" className="rounded-full gap-2" onClick={refresh} disabled={isFetching} data-testid="portfolio-refresh-button">
-              <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} /> Atualizar
+          <div className="flex flex-wrap gap-3">
+            <Button variant="outline" className="rounded-full gap-2" onClick={() => refreshM.mutate()} disabled={isFetching || refreshM.isPending} data-testid="portfolio-refresh-button">
+              <RefreshCw className={`h-4 w-4 ${isFetching || refreshM.isPending ? "animate-spin" : ""}`} /> Atualizar
             </Button>
             <AddWalletDialog />
           </div>

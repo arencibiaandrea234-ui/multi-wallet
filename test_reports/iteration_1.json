@@ -1,0 +1,49 @@
+{
+  "summary": "Tested the multi-wallet Alchemy dashboard end to end against the public URL. Backend pytest: 17 of 18 passed. All features in the request work: networks, create validation (Bitcoin, wrong network type, invalid Solana, duplicates), PATCH/DELETE, the assets cache (refresh gives cached=false, the next call gives cached=true), EVM transfers with pagination, the 5-network limit (422), Solana signatures with pagination, and portfolio aggregation. Frontend flows also work: overview, add wallet dialog, wallet detail with copy/refresh/edit/delete, both tabs, network chip limit of 5, Carregar mais, Solana note and signature list, not-found page and mobile layout. There is one backend bug (whitespace-only label is accepted) and a few UX gaps.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/wallets (and PATCH)", "issue": "A label of only spaces ('   ') passes the min_length=1 check. It is then stripped and the wallet is saved with label ''. Validate after strip, or use a field_validator."},
+      {"endpoint": "GET /api/wallets", "issue": "The response includes the internal 'address_key' field. POST pops it, but the list does not. Exclude it in the projection."},
+      {"endpoint": "logs", "issue": "backend.err.log still has old lines (from 23:55, before the httpx logger was set to WARNING) that contain the full Alchemy URL with the API key. New requests no longer log it. Consider rotating or truncating that log and rotating the key if the logs are shared."},
+      {"endpoint": "POST /api/wallets", "issue": "The duplicate check is find-then-insert and there is no unique index on address_key, so two requests at the same moment can create duplicates. Add a unique index on address_key."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Overview top holdings", "issue": "The 'sem preço' toggle never shows on the overview. The backend top_holdings only contains priced tokens, so AssetsTable has no unpriced rows and hides the switch. The request expected a 'sem preço' toggle here.", "selector": "[data-testid='top-holdings-unpriced-switch']", "priority": "MEDIUM"},
+      {"component": "AddWalletDialog", "issue": "guessType treats any string of 32+ characters as Solana. Bitcoin addresses (1A1zP1..., bc1q...) therefore show the Solana chip, and Salvar becomes enabled after selecting it. The backend correctly rejects the address with a 422 toast, but the expected result was no chips. Do a base58 / 32-byte check on the client, or call a backend detect endpoint.", "selector": "[data-testid='add-wallet-network-chip-solana-mainnet']", "priority": "LOW"},
+      {"component": "Overview Atualizar / Wallet refresh", "issue": "refresh() calls api.portfolio(true) / api.assets(id,true) directly. React Query's isFetching stays false, so the button does not spin or disable while refreshing (it was verified to stay enabled), and users can click it repeatedly. The overview refresh also has no try/catch, so an Alchemy error becomes an unhandled rejection with no toast.", "selector": "[data-testid='portfolio-refresh-button']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Delete wallet", "issue": "The delete mutation has no onError, so a failure shows no feedback.", "affected_selectors": ["[data-testid='delete-wallet-confirm-button']"]},
+      {"flow": "Edit networks then Movimentações", "issue": "TransfersTable keeps its nets state from the first wallet.networks. After networks are removed in edit, the chips/state can still hold the removed network. The backend filters it out silently, so this is cosmetic only.", "affected_selectors": ["[data-testid^='transfers-network-chip-']"]}
+    ],
+    "design_issues": [
+      {"screen": "Overview mobile (390px)", "issues": ["The 'Adicionar carteira' button goes slightly past the summary card's inner padding on the right."]},
+      {"screen": "Transfers list", "issues": ["Spam/dust transfers show as '0,00000000 FINANCE'. Consider showing '< 0,00000001' or keeping more significant digits."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_wallets_api.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Reject whitespace-only labels in WalletIn/WalletUpdate (validate after strip)",
+    "Add a 'sem preço' toggle on overview top holdings (backend must include unpriced holdings or a count) or remove that expectation",
+    "Track loading state for the Atualizar / wallet refresh buttons (disable + spin) and add an error toast to the overview refresh",
+    "Improve client-side address detection so Bitcoin addresses show no Solana chip",
+    "Exclude address_key from GET /api/wallets; add a unique index on address_key",
+    "Add onError toast to the delete mutation",
+    "Rotate or truncate the old backend.err.log lines that contain the Alchemy key in the URL"
+  ],
+  "critical_code_review_comments": [
+    "errMsg returns e.response.data.detail. For Pydantic 422s detail is an array of objects, so passing it to toast.error could render or crash badly. Map arrays to the msg field.",
+    "fetch_assets is limited to 5 pages; the truncated flag is shown in the UI. OK.",
+    "Portfolio with refresh=true triggers one Alchemy call per wallet (semaphore 3). OK for MVP, but heavy for many wallets."
+  ],
+  "updated_files": ["/app/backend/tests/test_wallets_api.py"],
+  "success_rate": {"backend": "94% (17/18)", "frontend": "~90% (all requested flows work; toggle missing on overview, refresh loading state missing)"},
+  "test_credentials": "No auth (by design). Seeded wallets: Vitalik (EVM, 7 networks) and t (Solana).",
+  "seed_data_creation": "Created TEST_ wallets (0x...dEaD) during tests and deleted them all by id; only the 2 seeded wallets remain. Seeded wallets' asset_cache was refreshed (cache only, no user data changed).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && REACT_APP_BACKEND_URL=<url> python -m pytest tests/test_wallets_api.py -n 0 -v. test_create_whitespace_label is the only failing test. Seeded wallet ids: Vitalik d14484e1-d275-488d-9f13-f0b85bc3b5c0, Solana 97b92a10-2506-4256-a247-dbcbec27a7bf. 0x000000000000000000000000000000000000dEaD is a good throwaway EVM test address (many tokens, many transfers). Do not read .env files."
+}

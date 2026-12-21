@@ -9,7 +9,18 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { NetworkPicker } from "@/components/NetworkPicker";
 import { api, errMsg } from "@/lib/api";
 
-const guessType = (a) => (/^0x/i.test(a.trim()) ? "evm" : a.trim().length >= 32 ? "solana" : null);
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const isSolKey = (a) => {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)) return false;
+  let n = 0n;
+  for (const c of a) n = n * 58n + BigInt(B58.indexOf(c));
+  const pad = a.length - a.replace(/^1+/, "").length;
+  return pad + Math.ceil(n.toString(2).length / 8) === 32;
+};
+const guessType = (a) => {
+  const v = a.trim();
+  return /^0x[0-9a-fA-F]{40}$/.test(v) ? "evm" : isSolKey(v) ? "solana" : null;
+};
 
 export const AddWalletDialog = () => {
   const qc = useQueryClient();
@@ -73,7 +84,7 @@ export const AddWalletDialog = () => {
             {type ? (
               <NetworkPicker type={type} value={networks} onChange={setNetworks} testPrefix="add-wallet-network" />
             ) : (
-              <p className="text-xs text-muted-foreground" data-testid="add-wallet-network-hint">Cole o endereço para ver as redes disponíveis.</p>
+              <p className="text-xs text-muted-foreground" data-testid="add-wallet-network-hint">{address.trim() ? "Endereço não reconhecido (a Alchemy atende EVM e Solana; Bitcoin não é suportado)." : "Cole o endereço para ver as redes disponíveis."}</p>
             )}
           </div>
           <Button type="submit" data-testid="add-wallet-submit-button" className="w-full rounded-full" disabled={m.isPending || !label.trim() || !type || networks.length === 0}>

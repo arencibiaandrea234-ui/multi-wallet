@@ -65,16 +65,17 @@ export default function WalletDetail() {
       qc.invalidateQueries({ queryKey: ["wallets"] });
       nav("/");
     },
+    onError: (e) => toast.error(errMsg(e)),
   });
-  const refresh = async () => {
-    try {
-      qc.setQueryData(["assets", id], await api.assets(id, true));
+  const refreshM = useMutation({
+    mutationFn: () => api.assets(id, true),
+    onSuccess: (fresh) => {
+      qc.setQueryData(["assets", id], fresh);
       qc.invalidateQueries({ queryKey: ["portfolio"] });
       qc.invalidateQueries({ queryKey: ["transfers", id] });
-    } catch (e) {
-      toast.error(errMsg(e));
-    }
-  };
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  });
   const copy = () => navigator.clipboard.writeText(wallet.address).then(() => toast.success("Endereço copiado"));
 
   if (wallets.isLoading) return <div className="mx-auto max-w-6xl p-8"><Skeleton className="h-40 rounded-2xl" /></div>;
@@ -98,7 +99,7 @@ export default function WalletDetail() {
             </div>
           </div>
           <div className="flex gap-2">
-            <Button variant="outline" size="icon" className="rounded-full" onClick={refresh} data-testid="wallet-refresh-button" aria-label="Atualizar"><RefreshCw className={`h-4 w-4 ${assets.isFetching ? "animate-spin" : ""}`} /></Button>
+            <Button variant="outline" size="icon" className="rounded-full" onClick={() => refreshM.mutate()} disabled={refreshM.isPending} data-testid="wallet-refresh-button" aria-label="Atualizar"><RefreshCw className={`h-4 w-4 ${assets.isFetching || refreshM.isPending ? "animate-spin" : ""}`} /></Button>
             <Button variant="outline" size="icon" className="rounded-full" onClick={() => setEditOpen(true)} data-testid="wallet-edit-button" aria-label="Editar"><Pencil className="h-4 w-4" /></Button>
             <Button variant="outline" size="icon" className="rounded-full" onClick={() => setDelOpen(true)} data-testid="wallet-delete-button" aria-label="Remover"><Trash2 className="h-4 w-4" /></Button>
           </div>
@@ -128,7 +129,7 @@ export default function WalletDetail() {
           {a ? <AssetsTable tokens={a.tokens} testPrefix="wallet-assets" /> : <Skeleton className="h-60 rounded-2xl" />}
         </TabsContent>
         <TabsContent value="transfers" className="mt-6">
-          <TransfersTable wallet={wallet} />
+          <TransfersTable key={wallet.networks.join(",")} wallet={wallet} />
         </TabsContent>
       </Tabs>
 

@@ -4,6 +4,7 @@ from fastapi import FastAPI, APIRouter, Query
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import DuplicateKeyError
 from pymongo import ASCENDING, DESCENDING, IndexModel
 import os
 import logging
@@ -30,6 +31,7 @@ INDEXES: dict[str, list[IndexModel]] = {
     "wallets": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("created_at", ASCENDING)], name="created_at"),
+        IndexModel([("address_key", ASCENDING)], name="address_key", unique=True),
     ],
     "asset_cache": [
         IndexModel([("wallet_id", ASCENDING)], name="wallet_id", unique=True),
@@ -101,13 +103,13 @@ CACHE_TTL_SECONDS = 300
 
 
 class WalletIn(BaseModel):
-    label: str = Field(min_length=1, max_length=60)
+    label: str = Field(min_length=1, max_length=60, pattern=r"\S")
     address: str = Field(min_length=1, max_length=100)
     networks: List[str] = Field(min_length=1, max_length=10)
 
 
 class WalletUpdate(BaseModel):
-    label: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    label: Optional[str] = Field(default=None, min_length=1, max_length=60, pattern=r"\S")
     networks: Optional[List[str]] = Field(default=None, min_length=1, max_length=10)
 
 
@@ -121,7 +123,7 @@ def _validate_networks(chain_type: str, networks: List[str]) -> List[str]:
 
 
 async def _get_wallet(wallet_id: str) -> dict:
-    w = await db.wallets.find_one({"id": wallet_id}, {"_id": 0})
+    w = await db.wallets.find_one({"id": wallet_id}, {"_id": 0, "address_key": 0})
     if not w:
         raise HTTPException(404, "Carteira não encontrada.")
     return w
@@ -154,7 +156,7 @@ async def list_networks():
 
 @api_router.get("/wallets")
 async def list_wallets():
-    return await db.wallets.find({}, {"_id": 0}).sort("created_at", 1).to_list(500)
+    return await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort("created_at", 1).to_list(500)
 
 
 @api_router.post("/wallets", status_code=201)
@@ -176,7 +178,10 @@ async def create_wallet(body: WalletIn):
         "networks": networks,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    await db.wallets.insert_one(dict(doc))
+    try:
+        await db.wallets.insert_one(dict(doc))
+    except DuplicateKeyError:
+        raise HTTPException(409, "Esta carteira já está cadastrada.")
     doc.pop("address_key")
     return doc
 
@@ -230,7 +235,7 @@ async def wallet_transfers(wallet_id: str, page_key: Optional[str] = None, limit
 
 @api_router.get("/portfolio")
 async def portfolio(refresh: bool = False):
-    wallets = await db.wallets.find({}, {"_id": 0}).sort("created_at", 1).to_list(500)
+    wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort("created_at", 1).to_list(500)
     sem = asyncio.Semaphore(3)
 
     async def one(w):
