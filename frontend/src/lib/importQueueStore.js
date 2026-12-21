@@ -1,0 +1,160 @@
+import { createContext, useContext, useRef, useState } from "react";
+import { toast } from "sonner";
+import { api, errMsg } from "@/lib/api";
+import { deriveEvmAddressAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { saveAddressPhrases } from "@/lib/seedSession";
+
+export const MAX_WALLETS = 8000;
+export const MAX_QUEUE_ACTIVE = 10;
+export const PAUSE_SECONDS = 45;
+const POLL_MS = 1200;
+
+const ImportQueueContext = createContext(null);
+
+// Lives above <Routes> in App.js so the queue keeps running and keeps its state
+// when the user navigates away from /import and comes back later.
+export function ImportQueueProvider({ children }) {
+  const [queue, setQueue] = useState([]);
+  const [pauseSecondsLeft, setPauseSecondsLeft] = useState(null);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const runningRef = useRef(false);
+  const activeCountRef = useRef(0);
+
+  const poll = (jobId, onTick) =>
+    new Promise((resolve, reject) => {
+      const tick = async () => {
+        try {
+          const job = await api.importJob(jobId);
+          onTick(job);
+          if (job.status === "running") setTimeout(tick, POLL_MS);
+          else resolve(job);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      tick();
+    });
+
+  const updateQueueItem = (id, patch) => {
+    if (patch.status === "done" || patch.status === "error") {
+      const current = queueRef.current.find((it) => it.id === id);
+      if (current && current.status !== "done" && current.status !== "error") {
+        activeCountRef.current = Math.max(0, activeCountRef.current - 1);
+      }
+    }
+    setQueue((q) => q.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  };
+
+  const pauseBeforeNext = async () => {
+    for (let s = PAUSE_SECONDS; s > 0; s--) {
+      setPauseSecondsLeft(s);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    setPauseSecondsLeft(null);
+  };
+
+  const processQueueItem = async (item) => {
+    updateQueueItem(item.id, { status: "deriving", progress: { label: "Lendo frases…" } });
+    const itemLines = splitPhraseLines(item.text);
+    const seen = new Set();
+    const valid = [];
+    let invalid = 0;
+    let dup = 0;
+    itemLines.forEach((l, lineIndex) => {
+      const w = l.split(" ").length;
+      if (w !== 12 || !isValidMnemonic(l)) {
+        invalid++;
+        return;
+      }
+      if (seen.has(l)) {
+        dup++;
+        return;
+      }
+      seen.add(l);
+      valid.push({ phrase: l, lineNumber: lineIndex + 1 });
+    });
+    if (valid.length === 0) {
+      updateQueueItem(item.id, { status: "error", error: "Nenhuma frase válida de 12 palavras encontrada neste arquivo." });
+      return;
+    }
+    const toProcess = valid.slice(0, MAX_WALLETS);
+    const batchTag = new Date().toISOString().slice(5, 16).replace("T", " ");
+    const entries = [];
+    for (let i = 0; i < toProcess.length; i++) {
+      entries.push({ phrase: toProcess[i].phrase, lineNumber: toProcess[i].lineNumber, address: deriveEvmAddressAt(toProcess[i].phrase, 0) });
+      if (i % 40 === 0) {
+        updateQueueItem(item.id, { progress: { label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 } });
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+    updateQueueItem(item.id, { status: "importing", progress: { label: `Enviando ${entries.length} carteiras…`, pct: 100 } });
+    let job_id, queued, duplicates, invalidCount;
+    try {
+      ({ job_id, queued, duplicates, invalid: invalidCount } = await api.bulkImport(
+        entries.map((en) => ({ address: en.address, derivation_index: 0, label: `Frase ${batchTag} L${en.lineNumber}` }))
+      ));
+    } catch (err) {
+      updateQueueItem(item.id, { status: "error", error: errMsg(err) });
+      return;
+    }
+    saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: en.phrase })));
+    const totalInvalid = invalidCount + invalid;
+    const totalDup = duplicates + dup;
+    updateQueueItem(item.id, { status: "checking", progress: { total: queued, processed: 0, status: queued ? "running" : "done" } });
+    try {
+      const job = queued ? await poll(job_id, (p) => updateQueueItem(item.id, { progress: p })) : await api.importJob(job_id);
+      updateQueueItem(item.id, { status: "done", progress: job, result: { queued, duplicates: totalDup, invalid: totalInvalid } });
+      toast.success(`${item.name}: importação concluída`);
+    } catch (err) {
+      updateQueueItem(item.id, { status: "error", error: errMsg(err) });
+    }
+  };
+
+  const runQueue = async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    try {
+      while (true) {
+        const next = queueRef.current.find((it) => it.status === "queued");
+        if (!next) break;
+        await processQueueItem(next);
+        if (queueRef.current.some((it) => it.status === "queued")) await pauseBeforeNext();
+      }
+    } finally {
+      runningRef.current = false;
+    }
+  };
+
+  const addToQueue = (name, text) => {
+    if (activeCountRef.current >= MAX_QUEUE_ACTIVE) {
+      toast.error(`Limite de ${MAX_QUEUE_ACTIVE} arquivos na fila ao mesmo tempo. Espere algum terminar para adicionar mais.`);
+      return;
+    }
+    activeCountRef.current += 1;
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setQueue((q) => [...q, { id, name, text, status: "queued", progress: null, result: null, error: null }]);
+    setTimeout(runQueue, 0);
+  };
+
+  const removeFromQueue = (id) => {
+    const item = queueRef.current.find((it) => it.id === id);
+    if (item && item.status !== "done" && item.status !== "error") {
+      activeCountRef.current = Math.max(0, activeCountRef.current - 1);
+    }
+    setQueue((q) => q.filter((it) => it.id !== id));
+  };
+
+  const clearFinishedFromQueue = () => setQueue((q) => q.filter((it) => it.status !== "done" && it.status !== "error"));
+
+  const activeQueueCount = queue.filter((it) => it.status !== "done" && it.status !== "error").length;
+
+  const value = { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue };
+  return <ImportQueueContext.Provider value={value}>{children}</ImportQueueContext.Provider>;
+}
+
+export function useImportQueue() {
+  const ctx = useContext(ImportQueueContext);
+  if (!ctx) throw new Error("useImportQueue must be used within an ImportQueueProvider");
+  return ctx;
+}

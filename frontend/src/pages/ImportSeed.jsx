@@ -9,13 +9,11 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, errMsg } from "@/lib/api";
-import { deriveEvmAddresses, deriveEvmAddressAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { deriveEvmAddresses, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
+import { MAX_QUEUE_ACTIVE, MAX_WALLETS, PAUSE_SECONDS, useImportQueue } from "@/lib/importQueueStore";
 
-const MAX_WALLETS = 8000;
 const POLL_MS = 1200;
-const MAX_QUEUE_ACTIVE = 10;
-const PAUSE_SECONDS = 45;
 
 function ImportResult({ progress, result, onViewWallets }) {
   if (!progress && !result) return null;
@@ -108,16 +106,11 @@ export default function ImportSeed() {
   const [progress1, setProgress1] = useState(null);
   const [result1, setResult1] = useState(null);
 
-  // multi-file queue state
+  // multi-file queue, kept in a provider above the router so it survives navigation
   const fileRef = useRef(null);
   const [bulkText, setBulkText] = useState("");
   const [reveal2, setReveal2] = useState(false);
-  const [queue, setQueue] = useState([]);
-  const [pauseSecondsLeft, setPauseSecondsLeft] = useState(null);
-  const queueRef = useRef(queue);
-  queueRef.current = queue;
-  const runningRef = useRef(false);
-  const activeCountRef = useRef(0);
+  const { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue } = useImportQueue();
 
   const wordCount = phrase.trim().split(/\s+/).filter(Boolean).length;
   const valid = wordCount === 12 && isValidMnemonic(phrase);
@@ -144,7 +137,6 @@ export default function ImportSeed() {
     return { validPhrases: valid, invalidLines: invalid, dupPhrases: dup };
   }, [lines]);
   const overCap = validPhrases.length > MAX_WALLETS;
-  const activeQueueCount = queue.filter((it) => it.status !== "done" && it.status !== "error").length;
 
   const poll = (jobId, onTick) =>
     new Promise((resolve, reject) => {
@@ -160,116 +152,6 @@ export default function ImportSeed() {
       };
       tick();
     });
-
-  const updateQueueItem = (id, patch) => {
-    if (patch.status === "done" || patch.status === "error") {
-      const current = queueRef.current.find((it) => it.id === id);
-      if (current && current.status !== "done" && current.status !== "error") {
-        activeCountRef.current = Math.max(0, activeCountRef.current - 1);
-      }
-    }
-    setQueue((q) => q.map((it) => (it.id === id ? { ...it, ...patch } : it)));
-  };
-
-  const pauseBeforeNext = async () => {
-    for (let s = PAUSE_SECONDS; s > 0; s--) {
-      setPauseSecondsLeft(s);
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    setPauseSecondsLeft(null);
-  };
-
-  const processQueueItem = async (item) => {
-    updateQueueItem(item.id, { status: "deriving", progress: { label: "Lendo frases…" } });
-    const itemLines = splitPhraseLines(item.text);
-    const seen = new Set();
-    const valid = [];
-    let invalid = 0;
-    let dup = 0;
-    itemLines.forEach((l, lineIndex) => {
-      const w = l.split(" ").length;
-      if (w !== 12 || !isValidMnemonic(l)) {
-        invalid++;
-        return;
-      }
-      if (seen.has(l)) {
-        dup++;
-        return;
-      }
-      seen.add(l);
-      valid.push({ phrase: l, lineNumber: lineIndex + 1 });
-    });
-    if (valid.length === 0) {
-      updateQueueItem(item.id, { status: "error", error: "Nenhuma frase válida de 12 palavras encontrada neste arquivo." });
-      return;
-    }
-    const toProcess = valid.slice(0, MAX_WALLETS);
-    const batchTag = new Date().toISOString().slice(5, 16).replace("T", " ");
-    const entries = [];
-    for (let i = 0; i < toProcess.length; i++) {
-      entries.push({ phrase: toProcess[i].phrase, lineNumber: toProcess[i].lineNumber, address: deriveEvmAddressAt(toProcess[i].phrase, 0) });
-      if (i % 40 === 0) {
-        updateQueueItem(item.id, { progress: { label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 } });
-        await new Promise((r) => setTimeout(r, 0));
-      }
-    }
-    updateQueueItem(item.id, { status: "importing", progress: { label: `Enviando ${entries.length} carteiras…`, pct: 100 } });
-    let job_id, queued, duplicates, invalidCount;
-    try {
-      ({ job_id, queued, duplicates, invalid: invalidCount } = await api.bulkImport(
-        entries.map((en) => ({ address: en.address, derivation_index: 0, label: `Frase ${batchTag} L${en.lineNumber}` }))
-      ));
-    } catch (err) {
-      updateQueueItem(item.id, { status: "error", error: errMsg(err) });
-      return;
-    }
-    saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: en.phrase })));
-    const totalInvalid = invalidCount + invalid;
-    const totalDup = duplicates + dup;
-    updateQueueItem(item.id, { status: "checking", progress: { total: queued, processed: 0, status: queued ? "running" : "done" } });
-    try {
-      const job = queued ? await poll(job_id, (p) => updateQueueItem(item.id, { progress: p })) : await api.importJob(job_id);
-      updateQueueItem(item.id, { status: "done", progress: job, result: { queued, duplicates: totalDup, invalid: totalInvalid } });
-      toast.success(`${item.name}: importação concluída`);
-    } catch (err) {
-      updateQueueItem(item.id, { status: "error", error: errMsg(err) });
-    }
-  };
-
-  const runQueue = async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
-    try {
-      while (true) {
-        const next = queueRef.current.find((it) => it.status === "queued");
-        if (!next) break;
-        await processQueueItem(next);
-        if (queueRef.current.some((it) => it.status === "queued")) await pauseBeforeNext();
-      }
-    } finally {
-      runningRef.current = false;
-    }
-  };
-
-  const addToQueue = (name, text) => {
-    if (activeCountRef.current >= MAX_QUEUE_ACTIVE) {
-      toast.error(`Limite de ${MAX_QUEUE_ACTIVE} arquivos na fila ao mesmo tempo. Espere algum terminar para adicionar mais.`);
-      return;
-    }
-    activeCountRef.current += 1;
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    setQueue((q) => [...q, { id, name, text, status: "queued", progress: null, result: null, error: null }]);
-    setTimeout(runQueue, 0);
-  };
-
-  const removeFromQueue = (id) => {
-    const item = queueRef.current.find((it) => it.id === id);
-    if (item && item.status !== "done" && item.status !== "error") {
-      activeCountRef.current = Math.max(0, activeCountRef.current - 1);
-    }
-    setQueue((q) => q.filter((it) => it.id !== id));
-  };
-  const clearFinishedFromQueue = () => setQueue((q) => q.filter((it) => it.status !== "done" && it.status !== "error"));
 
   const submitSingle = async (e) => {
     e.preventDefault();
@@ -395,7 +277,7 @@ export default function ImportSeed() {
                 <Upload className="h-4 w-4" /> Carregar arquivos .txt
               </Button>
               <p className="text-xs text-muted-foreground">
-                Pode selecionar vários de uma vez, ou ir adicionando aos poucos: cada arquivo é processado um de cada vez, com uma pausa de {PAUSE_SECONDS}s entre eles. Quando um termina e sai da fila, já dá pra colocar outro no lugar.
+                Pode selecionar vários de uma vez, ou ir adicionando aos poucos: cada arquivo é processado um de cada vez, com uma pausa de {PAUSE_SECONDS}s entre eles. A fila continua rodando mesmo se você sair desta página — ao voltar, ela está do jeito que você deixou.
               </p>
             </div>
             <div className="space-y-2">

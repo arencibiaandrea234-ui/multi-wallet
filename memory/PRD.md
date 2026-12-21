@@ -45,6 +45,12 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - A página inicial (`/`) já refletia isso automaticamente, pois lê direto do banco (contagem de pendentes/com saldo), sem precisar de mudança.
 - Bug corrigido durante o teste: StrictMode duplicava o decremento do contador de vagas ativas, deixando entrar um 11º arquivo; corrigido movendo o decremento para fora do updater do `setQueue`. Revalidado pelo agente de testes: teto de 10 respeitado, contador nunca negativo ou acima de 10.
 
+### 2026-12-21 — Fila de importação não some mais ao trocar de página
+- Bug relatado: ao sair de `/import` (ex.: pra ver as carteiras em `/`) e voltar, a lista de arquivos na fila desaparecia, mesmo com os jobs ainda rodando no servidor.
+- Causa: o estado da fila vivia só dentro do componente `ImportSeed`, que é desmontado ao trocar de rota.
+- Correção: a fila (itens, status, progresso, pausa) foi movida para `ImportQueueProvider` (`lib/importQueueStore.js`), montado acima das rotas em `App.js` — agora sobrevive a navegar para qualquer outra página e voltar, enquanto a aba do navegador ficar aberta.
+- Revalidado pelo agente de testes: upload de arquivos, navegação para "/" e "/settings" e volta para "/import" — a fila continuou visível e rodando (pausa e contador ativos).
+
 ## Backlog
 - P1: Login (painel hoje é aberto a quem tiver a URL).
 - P2: Labels diferenciados por frase importada (hoje sempre "Conta N", duas importações colidem no nome); iniciar verificação automática ao adicionar carteira manual; preço em BRL; Bitcoin/Litecoin via outra fonte; ocultar tokens spam.
