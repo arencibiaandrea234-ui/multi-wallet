@@ -2,6 +2,34 @@ import axios from "axios";
 
 const http = axios.create({ baseURL: `${process.env.REACT_APP_BACKEND_URL}/api`, timeout: 60000 });
 
+const TOKEN_KEY = "appToken";
+export const getAppToken = () => localStorage.getItem(TOKEN_KEY);
+export const setAppToken = (t) => localStorage.setItem(TOKEN_KEY, t);
+export const clearAppToken = () => localStorage.removeItem(TOKEN_KEY);
+
+http.interceptors.request.use((cfg) => {
+  const t = getAppToken();
+  if (t) cfg.headers.Authorization = `Bearer ${t}`;
+  return cfg;
+});
+http.interceptors.response.use(
+  (r) => r,
+  (e) => {
+    if (e?.response?.status === 401 && !e.config?.url?.startsWith("/auth/login") && !e.config?.url?.startsWith("/settings") && getAppToken()) {
+      clearAppToken();
+      window.dispatchEvent(new Event("app-logout"));
+    }
+    return Promise.reject(e);
+  }
+);
+
+export const authApi = {
+  login: (username, password) => http.post("/auth/login", { username, password }).then((r) => r.data),
+  me: () => http.get("/auth/me").then((r) => r.data),
+  logout: () => http.post("/auth/logout").then((r) => r.data),
+  exportCsv: (balance = "funded") => http.get("/wallets/export.csv", { params: { balance }, responseType: "blob" }).then((r) => r.data),
+};
+
 export const errMsg = (e) => e?.response?.data?.detail || "Não foi possível completar a consulta.";
 
 export const api = {

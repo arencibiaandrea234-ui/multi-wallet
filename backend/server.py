@@ -20,6 +20,10 @@ import bcrypt
 from fastapi import Header
 from fastapi.responses import Response
 import csv, io
+import hmac
+import time
+from fastapi.responses import JSONResponse
+from starlette.requests import Request
 from datetime import datetime, timezone, timedelta
 
 
@@ -576,6 +580,75 @@ async def set_alchemy_key(body: AlchemyKeyIn, x_settings_token: Optional[str] = 
     )
     os.environ["ALCHEMY_API_KEY"] = api_key
     return {"configured": True, "preview": f"••••{api_key[-4:]}"}
+
+
+APP_SESSION_TTL_HOURS = 24 * 7
+LOGIN_MAX_FAILS = 5
+LOGIN_LOCK_SECONDS = 60
+_login_fails: dict = {}
+PUBLIC_API_PATHS = {"/api/", "/api/auth/login"}
+
+
+class AppLoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+
+
+def _bearer(request: Request) -> Optional[str]:
+    h = request.headers.get("authorization", "")
+    return h[7:].strip() if h.lower().startswith("bearer ") else None
+
+
+async def _valid_app_session(token: Optional[str]) -> bool:
+    if not token:
+        return False
+    doc = await db.app_sessions.find_one({"token": token}, {"_id": 0, "expires_at": 1})
+    return bool(doc and datetime.now(timezone.utc) < datetime.fromisoformat(doc["expires_at"]))
+
+
+@app.middleware("http")
+async def require_app_login(request: Request, call_next):
+    path = request.url.path
+    if request.method == "OPTIONS" or not path.startswith("/api") or path in PUBLIC_API_PATHS:
+        return await call_next(request)
+    if not await _valid_app_session(_bearer(request)):
+        return JSONResponse({"detail": "Faça login para continuar."}, status_code=401)
+    return await call_next(request)
+
+
+@api_router.post("/auth/login")
+async def app_login(body: AppLoginIn, request: Request):
+    user, pwd = os.environ.get("APP_LOGIN_USER"), os.environ.get("APP_LOGIN_PASSWORD")
+    if not user or not pwd:
+        raise HTTPException(503, "Login do app não configurado.")
+    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+    fails, until = _login_fails.get(ip, (0, 0.0))
+    if until > time.time():
+        raise HTTPException(429, "Muitas tentativas. Aguarde um minuto e tente de novo.")
+    ok = hmac.compare_digest(body.username.strip().lower().encode(), user.strip().lower().encode()) & hmac.compare_digest(body.password.encode(), pwd.encode())
+    if not ok:
+        fails += 1
+        _login_fails[ip] = (0, time.time() + LOGIN_LOCK_SECONDS) if fails >= LOGIN_MAX_FAILS else (fails, 0.0)
+        raise HTTPException(401, "Usuário ou senha incorretos.")
+    _login_fails.pop(ip, None)
+    token = secrets_lib.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    await db.app_sessions.delete_many({"expires_at": {"$lt": now.isoformat()}})
+    await db.app_sessions.insert_one({"token": token, "expires_at": (now + timedelta(hours=APP_SESSION_TTL_HOURS)).isoformat()})
+    return {"token": token}
+
+
+@api_router.get("/auth/me")
+async def app_me():
+    return {"ok": True}
+
+
+@api_router.post("/auth/logout")
+async def app_logout(request: Request):
+    token = _bearer(request)
+    if token:
+        await db.app_sessions.delete_one({"token": token})
+    return {"ok": True}
 
 
 # Include the router in the main app

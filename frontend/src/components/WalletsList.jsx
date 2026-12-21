@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { WalletPhraseModal } from "@/components/WalletPhraseModal";
-import { api, errMsg } from "@/lib/api";
+import { api, authApi, errMsg } from "@/lib/api";
 import { clearSeedSession } from "@/lib/seedSession";
 import { shortAddr, usd } from "@/lib/format";
 
@@ -23,6 +23,19 @@ export const WalletsList = () => {
   const [page, setPage] = useState(0);
   const [filter, setFilter] = useState("all");
   const [clearOpen, setClearOpen] = useState(false);
+  const exportCsv = async () => {
+    try {
+      const blob = await authApi.exportCsv("funded");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `carteiras-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
   const [phraseWallet, setPhraseWallet] = useState(null);
 
   const q = useQuery({
@@ -99,10 +112,8 @@ export const WalletsList = () => {
           <Button variant="outline" className="rounded-full gap-2" onClick={() => rescanM.mutate()} disabled={rescanM.isPending || total === 0} data-testid="wallets-rescan-button">
             <RefreshCw className={`h-4 w-4 ${rescanM.isPending ? "animate-spin" : ""}`} /> Verificar saldos
           </Button>
-          <Button asChild variant="outline" className="rounded-full gap-2" data-testid="wallets-export-csv-button">
-            <a href={`${process.env.REACT_APP_BACKEND_URL}/api/wallets/export.csv?balance=funded`} download>
-              <Download className="h-4 w-4" /> Exportar CSV
-            </a>
+          <Button variant="outline" className="rounded-full gap-2" onClick={exportCsv} data-testid="wallets-export-csv-button">
+            <Download className="h-4 w-4" /> Exportar CSV
           </Button>
           <Button variant="destructive" className="rounded-full gap-2" onClick={() => setClearOpen(true)} disabled={total === 0} data-testid="wallets-clear-button">
             <Trash2 className="h-4 w-4" /> Limpar carteiras
