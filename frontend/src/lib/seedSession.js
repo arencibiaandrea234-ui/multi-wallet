@@ -1,5 +1,5 @@
 const KEY = "seedAddressMap";
-const MAX_ENTRIES = 5000;
+const MAX_ENTRIES = 8000;
 
 const getMap = () => {
   try {

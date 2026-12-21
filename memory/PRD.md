@@ -32,6 +32,12 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - Testado via frontend testing agent: fluxo completo (criar senha, validação de senhas diferentes, login errado/certo, chave inválida rejeitada, logout, troca de senha) passou sem bugs.
 - Registro de senha foi limpo ao final dos testes — o usuário cria a própria senha no primeiro acesso a `/settings`.
 
+### 2026-12-21 — Teto de importação por arquivo elevado para 8.000
+- Usuário pediu para subir o limite de carteiras por importação de frase (arquivo .txt ou colado) de 2.000 para 8.000.
+- Alterado `MAX_BULK_IMPORT` (backend/server.py) e `MAX_WALLETS` (ImportSeed.jsx) de 2000 para 8000; validado via curl que 8001 é rejeitado (422) e 8000 é aceito.
+- `MAX_ENTRIES` em `seedSession.js` (mapa endereço→frase usado no modal "ver frase") também subiu de 5000 para 8000, para não perder a função de mostrar a frase de origem nas carteiras do topo da fila quando a importação é grande.
+- Tempo esperado: a verificação de saldo em segundo plano escala linearmente (cada chamada à Alchemy cobre só 2 carteiras, por causa do limite de 20 combinações endereço×rede); 8.000 carteiras podem levar dezenas de minutos rodando em segundo plano, sem travar a tela.
+
 ## Backlog
 - P1: Login (painel hoje é aberto a quem tiver a URL).
 - P2: Labels diferenciados por frase importada (hoje sempre "Conta N", duas importações colidem no nome); iniciar verificação automática ao adicionar carteira manual; preço em BRL; Bitcoin/Litecoin via outra fonte; ocultar tokens spam.

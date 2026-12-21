@@ -12,7 +12,7 @@ import { api, errMsg } from "@/lib/api";
 import { deriveEvmAddresses, deriveEvmAddressAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
 
-const MAX_WALLETS = 2000;
+const MAX_WALLETS = 8000;
 const POLL_MS = 1200;
 
 function ImportResult({ progress, result, onViewWallets }) {

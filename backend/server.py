@@ -111,7 +111,7 @@ async def get_status_checks(limit: int = Query(20, ge=1, le=100)):
 
 CACHE_TTL_SECONDS = 300
 EVM_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "evm"]
-MAX_BULK_IMPORT = 2000
+MAX_BULK_IMPORT = 8000
 SETTINGS_ID = "app_settings"
 SETTINGS_SESSION_TTL_MINUTES = 120
 
