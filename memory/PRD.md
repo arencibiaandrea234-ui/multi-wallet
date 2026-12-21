@@ -54,3 +54,8 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 ## Backlog
 - P1: Login (painel hoje é aberto a quem tiver a URL).
 - P2: Labels diferenciados por frase importada (hoje sempre "Conta N", duas importações colidem no nome); iniciar verificação automática ao adicionar carteira manual; preço em BRL; Bitcoin/Litecoin via outra fonte; ocultar tokens spam.
+
+### 2026-12-21 — Indicador de importação no topo + Exportar CSV
+- `ImportIndicator` no header (App.js): em qualquer página mostra "Importação em andamento · X/Y arquivos" (+ contagem da pausa de 45s) enquanto a fila tiver itens ativos; clica → /import (abre direto na aba de arquivos se houver fila); some ao terminar.
+- `GET /api/wallets/export.csv?balance=funded|all` (padrão: só com saldo): CSV com BOM, colunas nome,endereco,tipo,origem,indice_derivacao,saldo_usd,verificado_em; protegido contra injeção de fórmula; nunca inclui frases. Botão "Exportar CSV" em `/`.
+- Testado via testing agent (iteration_5): backend 12/12, frontend OK; corrigido overflow mobile da barra de botões.

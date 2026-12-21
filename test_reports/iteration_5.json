@@ -1,0 +1,42 @@
+{
+  "summary": "Iteration 5: tested two new features, the ImportIndicator in the header and the CSV export. BACKEND: new tests/test_export_csv.py, 12/12 passed. GET /api/wallets/export.csv returns 200, content-type text/csv; charset=utf-8, Content-Disposition attachment; filename=carteiras-YYYYMMDD-HHMM.csv, a BOM and the exact header row. Rows are sorted by balance desc. The default equals balance=funded, so only balance>0 rows appear (Vitalik real balance verified as row 1; zero-balance manual wallets excluded). balance=all exports every wallet. Labels '=1+1', '+SUM(A1)', '-2' and '@cmd' come out escaped as '\\'=1+1' etc. The file holds no phrase text and has 7 columns per row. Regression: GET/PATCH /api/wallets/{id}, a 404 for an unknown id, list and portfolio all OK. The export.csv route is not captured by /wallets/{id}, and DELETE /api/wallets/export.csv returns 404. FRONTEND: with no queue the indicator is absent on /, /settings and /import. After uploading 2 .txt files in the bulk tab, it shows 'Importação em andamento · 0/2 arquivos' and then '1/2 arquivos · próximo em 45s' (countdown). It persists across client-side navigation to /, /settings and /wallets/:id. Clicking it goes to /import. It disappears when the queue finishes (about 45s). The 'Exportar CSV' button links to ${BACKEND}/api/wallets/export.csv?balance=funded and triggers a real download with the BOM+header. Issues found: a mobile overflow and two UX gaps (below). Cleanup: test wallets were deleted by id; DB ends with 0 wallets (it was empty at start).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/wallets/export.csv", "issue": "Any balance value other than 'funded' (e.g. ?balance=bogus) silently exports ALL wallets. Use Literal['funded','all'] so invalid values return 422."},
+      {"endpoint": "GET /api/wallets/export.csv", "issue": "The formula escape only checks the first char. A label like ' =1+1' (leading space) is not escaped; some spreadsheet apps trim it. Consider lstrip before the check. Low risk."},
+      {"endpoint": "HEAD /api/wallets/export.csv", "issue": "Returns 405 (GET only). Harmless."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "WalletsList toolbar", "issue": "On mobile (390px) the action row (Verificar saldos / Exportar CSV / Limpar carteiras) does not wrap. The page scrollWidth is 530px, so there is horizontal scroll and 'Limpar carteiras' is cut off. The new Exportar CSV button caused it. Fix: add flex-wrap to the <div className=\"flex gap-2\"> at WalletsList.jsx line 98.", "selector": "[data-testid='wallets-clear-button']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Import queue finishing while the user is on /", "issue": "When a queue item finishes, importQueueStore does not invalidate the react-query caches ('wallets-page', 'portfolio'). Observed: both files had finished and the indicator was gone, but / still showed 1 wallet ('1 carteiras') while the API had 2. It stays stale until staleTime (60s) or a manual refresh. Now that the indicator encourages browsing elsewhere, this matters more. Fix: call queryClient.invalidateQueries() when an item reaches done.", "affected_selectors": ["[data-testid='wallets-table']"]},
+      {"flow": "Clicking the indicator", "issue": "It goes to /import, but ImportSeed defaults to the 'single' tab (useState('single')), so the queue (inside the bulk tab) is not visible on arrival. Fix: default the tab to 'bulk' when the queue is non-empty, or navigate to /import?tab=bulk.", "affected_selectors": ["[data-testid='import-running-indicator']", "[data-testid='import-queue']"]}
+    ],
+    "design_issues": [
+      {"screen": "Header mobile", "issues": ["The indicator text wraps to 3 lines (height 58px) at 390px. Consider a shorter mobile label (e.g. '1/2 · 42s') or hiding the long text below sm."]},
+      {"screen": "Wallet list", "issues": ["'Exportar CSV' stays enabled when no wallet has a balance, so it downloads a header-only file. Consider disabling it or showing a hint."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_export_csv.py", "/app/test_reports/pytest/pytest_iter5.xml"],
+  "action_items": [
+    "Add flex-wrap to the WalletsList action button row (mobile overflow, scrollWidth 530 at 390px)",
+    "Invalidate react-query wallets/portfolio caches when an import queue item completes",
+    "When opening /import from the indicator, show the bulk tab so the queue is visible",
+    "Optional: validate the export balance param (Literal) and lstrip before the formula-escape check"
+  ],
+  "critical_code_review_comments": [
+    "ImportIndicator returns <span className='flex-1'/> when idle but uses ml-auto when active. Layout is fine with justify-between; OK.",
+    "The export loads all wallets with to_list(None) (up to many thousands) into memory. Acceptable at the 8000 cap, but a StreamingResponse would scale better.",
+    "Queue state is in-memory React context, so a full page reload (or page.goto in tests) loses the queue and the indicator. Expected, but worth knowing."
+  ],
+  "updated_files": ["/app/backend/tests/test_export_csv.py"],
+  "success_rate": {"backend": "100% (12/12)", "frontend": "~85% (core flows pass; mobile overflow + stale list after import)"},
+  "seed_data_creation": "pytest created 6 manual wallets (=1+1, +SUM(A1), -2, @cmd, TEST_normal, TEST_Vit/Vitalik), deleted by id in the fixture teardown. The UI imported 2 bulk wallets (Hardhat 0xf39F…2266 and abandon…about 0x9858…da94), deleted by id. Final DB: 0 wallets. import_jobs docs remain (no per-id delete endpoint).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "The queue lives in React context: navigate with in-app links (app-logo-link, app-settings-link, row links), not page.goto, or the queue is lost. Upload 2 files via set_input_files on [data-testid=import-seed-file-input] to see the 45s pause text. Run pytest with -n 0. To get a funded wallet, add Vitalik manually and GET /api/wallets/{id}/assets?refresh=true."
+}

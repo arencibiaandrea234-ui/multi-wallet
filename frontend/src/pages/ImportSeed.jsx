@@ -96,7 +96,8 @@ function QueueItemRow({ item, index, onRemove }) {
 
 export default function ImportSeed() {
   const nav = useNavigate();
-  const [tab, setTab] = useState("single");
+  const initialQueue = useImportQueue().queue;
+  const [tab, setTab] = useState(() => (initialQueue.length > 0 ? "bulk" : "single"));
 
   // single-phrase, multi-account state
   const [phrase, setPhrase] = useState("");
