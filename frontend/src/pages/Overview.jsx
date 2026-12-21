@@ -1,46 +1,14 @@
 import { Link } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { RefreshCw, AlertTriangle, ArrowUpRight, KeyRound } from "lucide-react";
+import { RefreshCw, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddWalletDialog } from "@/components/AddWalletDialog";
 import { AssetsTable } from "@/components/AssetsTable";
+import { WalletsList } from "@/components/WalletsList";
 import { api, errMsg } from "@/lib/api";
-import { dateFmt, netName, shortAddr, usd } from "@/lib/format";
-
-const WalletCard = ({ row, i }) => {
-  const w = row.wallet;
-  return (
-    <Link
-      to={`/wallets/${w.id}`}
-      data-testid={`wallet-card-${w.id}`}
-      style={{ animationDelay: `${i * 60}ms` }}
-      className="rise group block rounded-2xl border border-border bg-card p-5 transition-all duration-300 hover:-translate-y-0.5 hover:border-primary/50"
-    >
-      <div className="flex items-start justify-between">
-        <div>
-          <div className="text-base font-semibold" data-testid="wallet-card-label">{w.label}</div>
-          <div className="font-mono-num text-xs text-muted-foreground">{shortAddr(w.address, 8)}</div>
-        </div>
-        <ArrowUpRight className="h-4 w-4 text-muted-foreground transition-colors group-hover:text-primary" />
-      </div>
-      <div className="mt-6">
-        {row.error ? (
-          <div className="flex items-center gap-2 text-xs text-destructive" data-testid="wallet-card-error"><AlertTriangle className="h-3.5 w-3.5" />{row.error}</div>
-        ) : (
-          <div className="font-mono-num text-2xl font-medium" data-testid="wallet-card-total">{usd(row.total_usd)}</div>
-        )}
-      </div>
-      <div className="mt-4 flex flex-wrap gap-1.5">
-        {w.networks.slice(0, 4).map((n) => (
-          <span key={n} className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">{netName(n)}</span>
-        ))}
-        {w.networks.length > 4 && <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">+{w.networks.length - 4}</span>}
-      </div>
-    </Link>
-  );
-};
+import { dateFmt, usd } from "@/lib/format";
 
 export default function Overview() {
   const { data, isLoading, isError } = useQuery({ queryKey: ["portfolio"], queryFn: api.portfolio });
@@ -95,25 +63,8 @@ export default function Overview() {
       {isError && <p className="mt-8 text-sm text-destructive" data-testid="portfolio-error">Não foi possível carregar o painel.</p>}
 
       <section className="mt-12">
-        <div className="mb-5 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">Carteiras</h2>
-          {data?.total_wallets > 0 && (
-            <Link to="/wallets" data-testid="portfolio-view-all-wallets-link" className="text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-primary hover:underline">
-              Ver todas ({data.total_wallets})
-            </Link>
-          )}
-        </div>
-        {isLoading ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-44 rounded-2xl" />)}</div>
-        ) : data?.wallets.length ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="wallet-grid">
-            {data.wallets.map((r, i) => <WalletCard key={r.wallet.id} row={r} i={i} />)}
-          </div>
-        ) : (
-          <div className="rounded-2xl border border-dashed border-border p-12 text-center" data-testid="wallets-empty">
-            <p className="text-sm text-muted-foreground">Nenhuma carteira cadastrada. Adicione um endereço ou importe por frase de recuperação.</p>
-          </div>
-        )}
+        <h2 className="mb-5 text-lg font-semibold">Carteiras</h2>
+        <WalletsList />
       </section>
 
       {data?.top_holdings?.length > 0 && (

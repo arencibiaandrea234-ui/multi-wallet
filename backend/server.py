@@ -213,10 +213,15 @@ async def list_networks():
 
 
 @api_router.get("/wallets")
-async def list_wallets(skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), sort: str = "balance_desc"):
-    total = await db.wallets.count_documents({})
+async def list_wallets(skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), sort: str = "balance_desc", balance: str = "all"):
+    query = {}
+    if balance == "funded":
+        query["balance_usd"] = {"$gt": 0}
+    elif balance == "zero":
+        query["balance_usd"] = {"$lte": 0}
+    total = await db.wallets.count_documents(query)
     sort_spec = [("balance_usd", DESCENDING), ("id", ASCENDING)] if sort == "balance_desc" else [("created_at", ASCENDING), ("id", ASCENDING)]
-    items = await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort(sort_spec).skip(skip).limit(limit).to_list(limit)
+    items = await db.wallets.find(query, {"_id": 0, "address_key": 0}).sort(sort_spec).skip(skip).limit(limit).to_list(limit)
     return {"items": items, "total": total}
 
 

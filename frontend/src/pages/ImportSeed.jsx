@@ -243,7 +243,7 @@ export default function ImportSeed() {
               {busy1 ? "Verificando saldos…" : "Derivar e verificar saldos"}
             </Button>
           </form>
-          <ImportResult progress={progress1} result={result1} onViewWallets={() => nav("/wallets")} />
+          <ImportResult progress={progress1} result={result1} onViewWallets={() => nav("/")} />
         </TabsContent>
 
         <TabsContent value="bulk" className="mt-6">
@@ -284,7 +284,7 @@ export default function ImportSeed() {
               {busy2 ? "Verificando saldos…" : `Importar ${Math.min(validPhrases.length, MAX_WALLETS)} frases`}
             </Button>
           </form>
-          <ImportResult progress={progress2} result={result2} onViewWallets={() => nav("/wallets")} />
+          <ImportResult progress={progress2} result={result2} onViewWallets={() => nav("/")} />
         </TabsContent>
       </Tabs>
     </div>

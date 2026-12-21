@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, RefreshCw, Trash2, ArrowUpRight } from "lucide-react";
+import { RefreshCw, Trash2, ArrowUpRight } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -12,16 +12,22 @@ import { clearSeedSession } from "@/lib/seedSession";
 import { shortAddr, usd } from "@/lib/format";
 
 const PAGE_SIZE = 50;
+const FILTERS = [
+  { id: "all", label: "Todas" },
+  { id: "funded", label: "Com saldo" },
+  { id: "zero", label: "Zeradas" },
+];
 
-export default function WalletsTable() {
+export const WalletsList = () => {
   const qc = useQueryClient();
   const [page, setPage] = useState(0);
+  const [filter, setFilter] = useState("all");
   const [clearOpen, setClearOpen] = useState(false);
   const [phraseWallet, setPhraseWallet] = useState(null);
 
   const q = useQuery({
-    queryKey: ["wallets-page", page],
-    queryFn: () => api.wallets({ skip: page * PAGE_SIZE, limit: PAGE_SIZE, sort: "balance_desc" }),
+    queryKey: ["wallets-page", page, filter],
+    queryFn: () => api.wallets({ skip: page * PAGE_SIZE, limit: PAGE_SIZE, sort: "balance_desc", balance: filter }),
   });
 
   const clearM = useMutation({
@@ -37,14 +43,13 @@ export default function WalletsTable() {
 
   const rescanM = useMutation({
     mutationFn: api.rescan,
-    onSuccess: async ({ job_id }) => {
+    onSuccess: ({ job_id }) => {
       toast.success("Verificação de saldos iniciada");
       const tick = async () => {
         try {
           const job = await api.importJob(job_id);
-          if (job.status === "running") {
-            setTimeout(tick, 1500);
-          } else {
+          if (job.status === "running") setTimeout(tick, 1500);
+          else {
             qc.invalidateQueries({ queryKey: ["wallets-page"] });
             qc.invalidateQueries({ queryKey: ["portfolio"] });
             toast.success("Saldos atualizados");
@@ -67,16 +72,28 @@ export default function WalletsTable() {
     else toast.info("Esta carteira está com saldo zero.");
   };
 
-  return (
-    <div className="mx-auto max-w-5xl px-5 pb-24 pt-8 sm:px-8">
-      <Link to="/" data-testid="wallets-back-link" className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground">
-        <ArrowLeft className="h-4 w-4" /> Painel
-      </Link>
+  const setFilterAndReset = (f) => {
+    setFilter(f);
+    setPage(0);
+  };
 
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold" data-testid="wallets-table-title">Todas as carteiras</h1>
-          <p className="text-xs text-muted-foreground" data-testid="wallets-table-total">{total} carteiras cadastradas</p>
+  return (
+    <div data-testid="wallets-list">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2" data-testid="wallets-filter">
+          {FILTERS.map((f) => (
+            <button
+              key={f.id}
+              onClick={() => setFilterAndReset(f.id)}
+              data-testid={`wallets-filter-${f.id}`}
+              aria-pressed={filter === f.id}
+              className={`rounded-full border px-3.5 py-1.5 text-xs transition-colors duration-200 ${
+                filter === f.id ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground hover:border-primary/60 hover:text-foreground"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
         </div>
         <div className="flex gap-2">
           <Button variant="outline" className="rounded-full gap-2" onClick={() => rescanM.mutate()} disabled={rescanM.isPending || total === 0} data-testid="wallets-rescan-button">
@@ -88,7 +105,7 @@ export default function WalletsTable() {
         </div>
       </div>
 
-      <div className="mt-6 overflow-x-auto rounded-2xl border border-border">
+      <div className="mt-5 overflow-x-auto rounded-2xl border border-border">
         <table className="w-full text-sm" data-testid="wallets-table">
           <thead>
             <tr className="border-b border-border bg-secondary/30 text-left text-xs uppercase tracking-wider text-muted-foreground">
@@ -124,7 +141,7 @@ export default function WalletsTable() {
           </tbody>
         </table>
         {!q.isLoading && items.length === 0 && (
-          <p className="p-10 text-center text-sm text-muted-foreground" data-testid="wallets-table-empty">Nenhuma carteira cadastrada.</p>
+          <p className="p-10 text-center text-sm text-muted-foreground" data-testid="wallets-table-empty">Nenhuma carteira nesse filtro.</p>
         )}
       </div>
 
@@ -142,7 +159,7 @@ export default function WalletsTable() {
         <AlertDialogContent data-testid="clear-wallets-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>Limpar todas as carteiras?</AlertDialogTitle>
-            <AlertDialogDescription>Remove as {total} carteiras cadastradas e a frase guardada nesta aba, para você começar uma nova consulta.</AlertDialogDescription>
+            <AlertDialogDescription>Remove todas as carteiras cadastradas e a frase guardada nesta aba, para você começar uma nova consulta.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel data-testid="clear-wallets-cancel-button">Cancelar</AlertDialogCancel>
@@ -152,4 +169,4 @@ export default function WalletsTable() {
       </AlertDialog>
     </div>
   );
-}
+};

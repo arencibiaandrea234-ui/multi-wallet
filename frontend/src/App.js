@@ -1,10 +1,9 @@
 import "@/App.css";
-import { BrowserRouter, Routes, Route, Link } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Link, Navigate } from "react-router-dom";
 import { Toaster } from "@/components/ui/sonner";
 import Overview from "@/pages/Overview";
 import WalletDetail from "@/pages/WalletDetail";
 import ImportSeed from "@/pages/ImportSeed";
-import WalletsTable from "@/pages/WalletsTable";
 
 export default function App() {
   return (
@@ -18,7 +17,7 @@ export default function App() {
       </header>
       <Routes>
         <Route path="/" element={<Overview />} />
-        <Route path="/wallets" element={<WalletsTable />} />
+        <Route path="/wallets" element={<Navigate to="/" replace />} />
         <Route path="/wallets/:id" element={<WalletDetail />} />
         <Route path="/import" element={<ImportSeed />} />
       </Routes>
