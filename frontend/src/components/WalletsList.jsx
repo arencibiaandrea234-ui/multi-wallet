@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, Trash2, ArrowUpRight } from "lucide-react";
+import { RefreshCw, Trash2, ArrowUpRight, Download } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -98,6 +98,11 @@ export const WalletsList = () => {
         <div className="flex gap-2">
           <Button variant="outline" className="rounded-full gap-2" onClick={() => rescanM.mutate()} disabled={rescanM.isPending || total === 0} data-testid="wallets-rescan-button">
             <RefreshCw className={`h-4 w-4 ${rescanM.isPending ? "animate-spin" : ""}`} /> Verificar saldos
+          </Button>
+          <Button asChild variant="outline" className="rounded-full gap-2" data-testid="wallets-export-csv-button">
+            <a href={`${process.env.REACT_APP_BACKEND_URL}/api/wallets/export.csv?balance=funded`} download>
+              <Download className="h-4 w-4" /> Exportar CSV
+            </a>
           </Button>
           <Button variant="destructive" className="rounded-full gap-2" onClick={() => setClearOpen(true)} disabled={total === 0} data-testid="wallets-clear-button">
             <Trash2 className="h-4 w-4" /> Limpar carteiras

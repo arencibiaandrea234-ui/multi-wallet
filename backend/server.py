@@ -18,6 +18,8 @@ import uuid
 import secrets as secrets_lib
 import bcrypt
 from fastapi import Header
+from fastapi.responses import Response
+import csv, io
 from datetime import datetime, timezone, timedelta
 
 
@@ -270,6 +272,26 @@ async def list_wallets(skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, 
     sort_spec = [("balance_usd", DESCENDING), ("id", ASCENDING)] if sort == "balance_desc" else [("created_at", ASCENDING), ("id", ASCENDING)]
     items = await db.wallets.find(query, {"_id": 0, "address_key": 0}).sort(sort_spec).skip(skip).limit(limit).to_list(limit)
     return {"items": items, "total": total}
+
+
+@api_router.get("/wallets/export.csv")
+async def export_wallets_csv(balance: str = "funded"):
+    query = {"balance_usd": {"$gt": 0}} if balance == "funded" else {}
+    items = await db.wallets.find(query, {"_id": 0}).sort([("balance_usd", DESCENDING), ("id", ASCENDING)]).to_list(None)
+
+    def safe(v):
+        v = "" if v is None else str(v)
+        return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["nome", "endereco", "tipo", "origem", "indice_derivacao", "saldo_usd", "verificado_em"])
+    for it in items:
+        w.writerow([safe(it.get("label")), it.get("address", ""), it.get("chain_type", ""), it.get("source", ""),
+                    it.get("derivation_index", ""), f"{float(it.get('balance_usd') or 0):.2f}", it.get("balance_checked_at") or ""])
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="carteiras-{stamp}.csv"'})
 
 
 @api_router.post("/wallets/bulk-import", status_code=202)

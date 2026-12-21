@@ -7,6 +7,7 @@ import WalletDetail from "@/pages/WalletDetail";
 import ImportSeed from "@/pages/ImportSeed";
 import Settings from "@/pages/Settings";
 import { ImportQueueProvider } from "@/lib/importQueueStore";
+import { ImportIndicator } from "@/components/ImportIndicator";
 
 export default function App() {
   return (
@@ -17,6 +18,7 @@ export default function App() {
             <Link to="/" data-testid="app-logo-link" className="flex items-center gap-2.5 text-sm font-semibold tracking-wide">
               <span className="h-2.5 w-2.5 rounded-full bg-primary" /> CARTEIRAS
             </Link>
+            <ImportIndicator />
             <Link to="/settings" data-testid="app-settings-link" className="text-muted-foreground transition-colors hover:text-foreground" aria-label="Configurações">
               <SettingsIcon className="h-4.5 w-4.5" />
             </Link>
