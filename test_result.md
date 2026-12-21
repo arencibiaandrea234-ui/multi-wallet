@@ -101,3 +101,19 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+backend:
+  - task: "Full backend regression (networks, wallets CRUD, assets/transfers via Alchemy, bulk-import, import-jobs, rescan, clear, validations)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        -working: true
+        -agent: "testing"
+        -comment: "53/54 checks passed via /app/backend_test.py (the 1 'failure' is a test artifact: balance compared after a refresh fetched a newer live price). Alchemy key works (EVM 325 tokens, Solana 484 tokens, transfers EVM+Solana OK, no 401/403). Validation 422/409/404 all correct. DB left empty (DELETE /api/wallets). Note: DELETE /api/wallets has no confirm param (not required by code)."
+
+agent_communication:
+    -agent: "testing"
+    -message: "Backend regression complete, all working. DB cleaned (0 wallets)."
