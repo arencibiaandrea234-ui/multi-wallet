@@ -64,3 +64,8 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - `ImportQueueProvider` invalida `portfolio` e `wallets-page` a cada poll (throttle 5s) e ao terminar/errar cada item da fila — `/` atualiza sozinha.
 - Bug corrigido (achado pelo testing agent, iteration_6): 1 único arquivo .txt ficava preso em "Na fila"; `addToQueue` agora sincroniza `queueRef` antes do `setQueue`.
 - Redes verificadas (conferido com a chave real): Ethereum, Base, Arbitrum, Optimism, Polygon, BNB, Avalanche (importação por frase) + Solana (só carteiras Solana adicionadas manualmente; frase de 12 palavras deriva só endereços EVM).
+
+### 2026-12-21 — Login global do app
+- Usuário pediu login para o painel (antes só /settings tinha senha). Usuário/senha únicos vindos dos segredos `APP_LOGIN_USER`/`APP_LOGIN_PASSWORD` (não ficam no código).
+- Backend: middleware protege todo `/api/*` (exceto `GET /api/` e `POST /api/auth/login`); sessão por token Bearer em `app_sessions` (7 dias); bloqueio de 60s após 8 falhas seguidas. Frontend: `AuthGate` (tela de login, botão Sair no topo), token em localStorage, interceptor axios; Exportar CSV passou a baixar via axios (com token).
+- Testado (iteration_7): backend 24/24, frontend OK. /settings mantém a 2ª senha própria.

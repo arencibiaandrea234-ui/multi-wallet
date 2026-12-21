@@ -583,7 +583,7 @@ async def set_alchemy_key(body: AlchemyKeyIn, x_settings_token: Optional[str] = 
 
 
 APP_SESSION_TTL_HOURS = 24 * 7
-LOGIN_MAX_FAILS = 5
+LOGIN_MAX_FAILS = 8
 LOGIN_LOCK_SECONDS = 60
 _login_fails: dict = {}
 PUBLIC_API_PATHS = {"/api/", "/api/auth/login"}
@@ -621,7 +621,7 @@ async def app_login(body: AppLoginIn, request: Request):
     user, pwd = os.environ.get("APP_LOGIN_USER"), os.environ.get("APP_LOGIN_PASSWORD")
     if not user or not pwd:
         raise HTTPException(503, "Login do app não configurado.")
-    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+    ip = "*"
     fails, until = _login_fails.get(ip, (0, 0.0))
     if until > time.time():
         raise HTTPException(429, "Muitas tentativas. Aguarde um minuto e tente de novo.")

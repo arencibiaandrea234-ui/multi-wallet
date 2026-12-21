@@ -1,0 +1,37 @@
+{
+  "summary": "Iteration 7 (backend + frontend): tested the global app login. BACKEND: 24/24 pytest pass (tests/test_app_auth.py). Without a token, /api/wallets, /api/portfolio, /api/wallets/export.csv, /api/settings/status, /api/networks and /api/auth/me return 401 'Faça login para continuar.'. POST /api/wallets, DELETE /api/wallets/{id} and POST /api/settings/login also return 401. GET /api/ returns 200. Wrong login returns 401 'Usuário ou senha incorretos.'. Empty fields return 422. The username is case-insensitive ('DONAS' and 'Donas' work). With a token every route returns 200, and the CSV is text/csv. After logout the token gets 401, and an invalid token gets 401. Wallet CRUD works with the token. The 5-failure lock works (6th attempt gives 429), but it can be bypassed, see the issues. FRONTEND: all flows pass. With no token, '/', '/settings' and '/import' show only the login-form (no header, no logout button, no table). The submit button is disabled while fields are empty. Wrong login shows login-error. Correct login shows the dashboard. Reload keeps the session. app-logout-button returns to login and clears appToken. A bogus token in localStorage leads to the login screen and the token is cleared. Bulk file import of one.txt (the 1 'test…junk' phrase) works: import-running-indicator appeared, the queue showed 'Concluído · 1 importadas', and '/' showed 1 wallet with no reload. wallets-export-csv-button triggers a real download (carteiras-YYYYMMDDHHMM.csv, BOM plus the header row, since the 'funded' filter has no wallets with balance). The /settings second login works: create password, wrong password shows the toast 'Senha incorreta.' without logging out of the app, correct password opens settings-authenticated (key preview shown), and settings logout returns to settings-login-form while the app session stays.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/login", "issue": "SECURITY: the brute-force lock can be bypassed. The IP comes from the first X-Forwarded-For value, which the client controls. Reproduced: 5 bad attempts with 'X-Forwarded-For: 9.9.9.9' gave 401x5 then 429. 6 bad attempts with a different XFF each (8.8.8.1..6) gave 401 every time and were never locked. Fix: use the last (ingress-appended) XFF hop or request.client.host, or add a global/per-username failure counter."},
+      {"endpoint": "POST /api/auth/login", "issue": "_login_fails is an in-memory dict that is never pruned. Spoofed IPs can grow it without limit (memory). The lock also resets on restart and is not shared across workers."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "lib/api.js 401 interceptor", "issue": "Responses from /settings/* that return 401 are excluded from app-logout. That is right for a wrong settings password, but if the app session expires while the user is on /settings, the 401 'Faça login para continuar.' only shows as an error toast and the login screen does not appear. Suggestion: check e.response.data.detail or a header to tell the two 401s apart.", "affected_selectors": ["[data-testid=settings-login-form]"]}
+    ],
+    "design_issues": [
+      {"screen": "/ portfolio-note", "issues": ["'1 carteiras' plural still not fixed (carried over from iteration 6)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_app_auth.py", "/app/test_reports/pytest/pytest_app_auth.xml"],
+  "action_items": [
+    "Fix the X-Forwarded-For spoofing bypass of the login rate limit (use a trusted hop or request.client.host, or add a per-username counter)",
+    "Optional: tell an app-session 401 apart from a settings-password 401 in the axios interceptor so an expired session on /settings goes back to login",
+    "Create /app/memory/test_credentials.md (it is missing). Record the username and the env var names, not the password, if the password must stay out of the repo"
+  ],
+  "critical_code_review_comments": [
+    "Middleware ordering is correct: CORSMiddleware is added later, so it is the outer layer and 401 responses still get CORS headers. OPTIONS is allowed through.",
+    "app_sessions has no TTL index. Expired sessions are only purged on the next successful login (delete_many). Consider a TTL index on a datetime field.",
+    "hmac.compare_digest with '&' avoids short-circuit timing leaks. Good."
+  ],
+  "updated_files": ["/app/backend/tests/test_app_auth.py"],
+  "success_rate": {"backend": "100% (24/24)", "frontend": "100%"},
+  "test_credentials": "/app/memory/test_credentials.md does NOT exist. I used the credentials from the briefing. The tests read them from the env vars APP_TEST_USER and APP_TEST_PASSWORD and do not store the password in any file (checked with grep). Run: APP_TEST_USER=... APP_TEST_PASSWORD=... REACT_APP_BACKEND_URL=... pytest tests/test_app_auth.py",
+  "seed_data_creation": "The DB started with 0 wallets, no app_settings doc and 0 app_sessions. Created 1 wallet through the UI import and 1 temporary wallet in pytest (dEaD address). Both were deleted by id. The bulk DELETE /api/wallets was NOT used. The settings password doc I created was removed (app_settings now has 0 docs). Left behind: a few app_sessions tokens I could not identify (one curl login, one browser session), which expire in 7 days, plus 1 import_jobs record.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "In-memory login lock: at most 3 wrong logins in a row from the real IP, then a correct one resets the count. XFF spoofing gives each test its own bucket. Set the UI token with localStorage 'appToken'. Navigate with in-app links (portfolio-import-seed-link, app-logo-link) to keep the import queue. File upload goes through set_input_files on import-seed-file-input after clicking import-tab-bulk."
+}
