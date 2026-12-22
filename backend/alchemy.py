@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
+import base58
 import httpx
 
 HOST = "https://api.g.alchemy.com"
@@ -32,10 +33,14 @@ NETWORKS = {
     "ink-mainnet": {"name": "Ink", "type": "evm", "symbol": "ETH", "decimals": 18},
     "zora-mainnet": {"name": "Zora", "type": "evm", "symbol": "ETH", "decimals": 18},
     "solana-mainnet": {"name": "Solana", "type": "solana", "symbol": "SOL", "decimals": 9},
+    "tron-mainnet": {"name": "TRON", "type": "tron", "symbol": "TRX", "decimals": 6},
+    "bitcoin-mainnet": {"name": "Bitcoin", "type": "bitcoin", "symbol": "BTC", "decimals": 8},
 }
 
 EVM_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 SOL_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+TRON_RE = re.compile(r"^T[1-9A-HJ-NP-Za-km-z]{33}$")
+BTC_BECH32_RE = re.compile(r"^bc1[a-z0-9]{25,90}$")
 
 
 class AlchemyError(Exception):
@@ -61,6 +66,22 @@ def _is_solana_pubkey(address: str) -> bool:
 def detect_chain_type(address: str) -> str | None:
     if EVM_RE.match(address):
         return "evm"
+    if BTC_BECH32_RE.match(address):
+        return "bitcoin"
+    if TRON_RE.match(address):
+        try:
+            decoded = base58.b58decode_check(address)
+            if len(decoded) == 21 and decoded[0] == 0x41:
+                return "tron"
+        except ValueError:
+            pass
+    if address[:1] in ("1", "3"):
+        try:
+            decoded = base58.b58decode_check(address)
+            if len(decoded) == 21 and decoded[0] in (0x00, 0x05):
+                return "bitcoin"
+        except ValueError:
+            pass
     if _is_solana_pubkey(address):
         return "solana"
     return None
@@ -307,3 +328,134 @@ async def fetch_solana_signatures(address: str, page_key: str | None, limit: int
         for x in res.get("data") or []
     ]
     return {"transfers": items, "partial_errors": [], "next_page": res.get("paginationToken")}
+
+
+async def _fetch_prices_by_symbol(symbols: list[str]) -> dict[str, Decimal]:
+    url = f"{HOST}/prices/v1/{_key()}/tokens/by-symbol?" + "&".join(f"symbols={s}" for s in symbols)
+    try:
+        data = await _request("GET", url)
+    except AlchemyError:
+        return {}
+    out: dict[str, Decimal] = {}
+    for item in data.get("data") or []:
+        for p in item.get("prices") or []:
+            if str(p.get("currency", "")).lower() == "usd":
+                try:
+                    out[item["symbol"]] = Decimal(str(p["value"]))
+                except (InvalidOperation, KeyError):
+                    pass
+                break
+    return out
+
+
+# USDT/USDC on TRON: well-known TRC-20 contracts, hardcoded (no unified Portfolio API for TRON).
+TRON_TOKENS = [("USDT", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", 6), ("USDC", "TEkxiTehnzSmSe2XqrBj4w32RUN966rdz8", 6)]
+
+
+def _tron_trigger_param(address: str) -> str:
+    return base58.b58decode_check(address)[1:].hex().rjust(64, "0")
+
+
+async def fetch_tron_balance(address: str) -> dict:
+    base_url = f"https://tron-mainnet.g.alchemy.com/v2/{_key()}"
+    async with httpx.AsyncClient(timeout=20) as client:
+        acc_resp = await client.post(f"{base_url}/wallet/getaccount", json={"address": address, "visible": True})
+        if acc_resp.status_code in (401, 403):
+            raise AlchemyError("A chave da Alchemy foi recusada para TRON.", 502)
+        acc = acc_resp.json() if acc_resp.status_code < 400 else {}
+        trx_raw = int(acc.get("balance") or 0)
+        prices = await _fetch_prices_by_symbol(["TRX"])
+        trx_price = prices.get("TRX")
+        trx_amount = Decimal(trx_raw).scaleb(-6)
+        tokens = [{
+            "network": "tron-mainnet", "native": True, "contract": None, "symbol": "TRX", "name": "TRX",
+            "logo": None, "decimals": 6, "raw_balance": str(trx_raw), "amount": _fmt(trx_amount),
+            "price_usd": float(trx_price) if trx_price is not None else None,
+            "value_usd": float(trx_amount * trx_price) if trx_price is not None else None,
+        }] if trx_raw > 0 else []
+        param = _tron_trigger_param(address)
+        for symbol, contract, decimals in TRON_TOKENS:
+            try:
+                resp = await client.post(f"{base_url}/wallet/triggerconstantcontract", json={
+                    "owner_address": address, "contract_address": contract,
+                    "function_selector": "balanceOf(address)", "parameter": param, "visible": True,
+                })
+                data = resp.json() if resp.status_code < 400 else {}
+            except httpx.RequestError:
+                continue
+            hexval = (data.get("constant_result") or [None])[0]
+            if not hexval:
+                continue
+            raw = int(hexval, 16)
+            if raw == 0:
+                continue
+            amount = Decimal(raw).scaleb(-decimals)
+            tokens.append({
+                "network": "tron-mainnet", "native": False, "contract": contract, "symbol": symbol, "name": symbol,
+                "logo": None, "decimals": decimals, "raw_balance": str(raw), "amount": _fmt(amount),
+                "price_usd": 1.0, "value_usd": float(amount),
+            })
+    return {"tokens": tokens, "partial_errors": [], "error": None}
+
+
+async def fetch_tron_balances_bulk(addresses: list[str], on_result, concurrency: int = 5) -> None:
+    sem = asyncio.Semaphore(concurrency)
+
+    async def run(addr):
+        async with sem:
+            try:
+                res = await fetch_tron_balance(addr)
+            except AlchemyError as e:
+                res = {"error": e.message}
+            await on_result(addr, res)
+
+    await asyncio.gather(*(run(a) for a in addresses))
+
+
+# No key needed: free public Bitcoin indexers, used because Alchemy's UTXO API needs a paid plan.
+BTC_PUBLIC_APIS = ["https://blockstream.info/api", "https://mempool.space/api"]
+
+
+async def fetch_bitcoin_balance(address: str) -> dict:
+    data = None
+    async with httpx.AsyncClient(timeout=15) as client:
+        for base_url in BTC_PUBLIC_APIS:
+            try:
+                r = await client.get(f"{base_url}/address/{address}")
+                if r.status_code == 200:
+                    data = r.json()
+                    break
+            except httpx.RequestError:
+                continue
+    if data is None:
+        raise AlchemyError("Não foi possível consultar o saldo de Bitcoin agora (serviço público indisponível).", 502)
+    stats = data.get("chain_stats", {})
+    raw = max(0, (stats.get("funded_txo_sum") or 0) - (stats.get("spent_txo_sum") or 0))
+    amount = Decimal(raw).scaleb(-8)
+    tokens = []
+    if raw > 0:
+        prices = await _fetch_prices_by_symbol(["BTC"])
+        price = prices.get("BTC")
+        tokens.append({
+            "network": "bitcoin-mainnet", "native": True, "contract": None, "symbol": "BTC", "name": "BTC",
+            "logo": None, "decimals": 8, "raw_balance": str(raw), "amount": _fmt(amount),
+            "price_usd": float(price) if price is not None else None,
+            "value_usd": float(amount * price) if price is not None else None,
+        })
+    return {"tokens": tokens, "partial_errors": [], "error": None}
+
+
+async def fetch_bitcoin_balances_bulk(addresses: list[str], on_result, concurrency: int = 2) -> None:
+    # Low concurrency + a small pause: free public indexers, no API key, must not be hammered on large imports.
+    sem = asyncio.Semaphore(concurrency)
+
+    async def run(addr):
+        async with sem:
+            try:
+                res = await fetch_bitcoin_balance(addr)
+            except AlchemyError as e:
+                res = {"error": e.message}
+            await on_result(addr, res)
+            await asyncio.sleep(0.3)
+
+    await asyncio.gather(*(run(a) for a in addresses))

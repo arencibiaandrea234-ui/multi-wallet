@@ -1,10 +1,17 @@
-import { Mnemonic, HDNodeWallet } from "ethers";
+import { Mnemonic, HDNodeWallet, SigningKey, keccak256, ripemd160, sha256 } from "ethers";
 import { derivePath } from "ed25519-hd-key";
 import { getPublicKey } from "@noble/ed25519";
 import bs58 from "bs58";
+import bs58checkPkg from "bs58check";
+import { bech32 } from "bech32";
+
+const bs58check = bs58checkPkg.default || bs58checkPkg;
 
 const EVM_PATH = "m/44'/60'/0'/0";
 const solanaPath = (index) => `m/44'/501'/${index}'/0'`;
+const tronPath = (index) => `m/44'/195'/0'/0/${index}`;
+const btcLegacyPath = (index) => `m/44'/0'/0'/0/${index}`;
+const btcSegwitPath = (index) => `m/84'/0'/0'/0/${index}`;
 
 export const deriveSolanaAddressAt = (phrase, index) => {
   try {
@@ -56,6 +63,72 @@ export const deriveEvmAddressAt = (phrase, index) => {
 };
 
 export const derivationPath = (index) => `${EVM_PATH}/${index}`;
+
+const hexToBytes = (hex) => {
+  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
+};
+const concatBytes = (...arrays) => {
+  const total = arrays.reduce((n, a) => n + a.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+};
+
+export const deriveTronAddressAt = (phrase, index) => {
+  try {
+    const clean = phrase.trim().toLowerCase().split(/\s+/).join(" ");
+    const wallet = HDNodeWallet.fromMnemonic(Mnemonic.fromPhrase(clean), tronPath(index));
+    const uncompressed = SigningKey.computePublicKey(wallet.publicKey, false);
+    const hash = keccak256("0x" + uncompressed.slice(4));
+    const last20 = hexToBytes(hash.slice(-40));
+    const payload = concatBytes(new Uint8Array([0x41]), last20);
+    return bs58check.encode(payload);
+  } catch {
+    return null;
+  }
+};
+
+export const tronDerivationPath = (index) => tronPath(index);
+
+export const deriveBitcoinAddressesAt = (phrase, index) => {
+  try {
+    const clean = phrase.trim().toLowerCase().split(/\s+/).join(" ");
+    const mnemonic = Mnemonic.fromPhrase(clean);
+    const legacyWallet = HDNodeWallet.fromMnemonic(mnemonic, btcLegacyPath(index));
+    const legacyHash160 = hexToBytes(ripemd160(sha256(legacyWallet.publicKey)));
+    const legacy = bs58check.encode(concatBytes(new Uint8Array([0x00]), legacyHash160));
+
+    const segwitWallet = HDNodeWallet.fromMnemonic(mnemonic, btcSegwitPath(index));
+    const segwitHash160 = hexToBytes(ripemd160(sha256(segwitWallet.publicKey)));
+    const words = bech32.toWords(segwitHash160);
+    const segwit = bech32.encode("bc", [0, ...words]);
+
+    return { legacy, segwit };
+  } catch {
+    return { legacy: null, segwit: null };
+  }
+};
+
+export const btcLegacyDerivationPath = (index) => btcLegacyPath(index);
+export const btcSegwitDerivationPath = (index) => btcSegwitPath(index);
+
+export const deriveAllChainsAt = (phrase, index) => {
+  const btc = deriveBitcoinAddressesAt(phrase, index);
+  return [
+    { chain_type: "evm", variant: null, labelTag: "EVM", address: deriveEvmAddressAt(phrase, index) },
+    { chain_type: "solana", variant: null, labelTag: "SOL", address: deriveSolanaAddressAt(phrase, index) },
+    { chain_type: "tron", variant: null, labelTag: "TRX", address: deriveTronAddressAt(phrase, index) },
+    { chain_type: "bitcoin", variant: "legacy", labelTag: "BTC-L", address: btc.legacy },
+    { chain_type: "bitcoin", variant: "segwit", labelTag: "BTC", address: btc.segwit },
+  ].filter((e) => e.address);
+};
 
 export const splitPhraseLines = (text) =>
   text

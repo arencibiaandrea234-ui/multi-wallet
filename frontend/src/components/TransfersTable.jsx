@@ -16,12 +16,14 @@ const CAT = { external: "Nativo", erc20: "ERC-20", erc721: "NFT (721)", erc1155:
 
 export const TransfersTable = ({ wallet }) => {
   const isEvm = wallet.chain_type === "evm";
+  const isSolana = wallet.chain_type === "solana";
+  const unsupported = wallet.chain_type === "tron" || wallet.chain_type === "bitcoin";
   const [nets, setNets] = useState(wallet.networks.slice(0, 5));
   const q = useInfiniteQuery({
     queryKey: ["transfers", wallet.id, nets.join(",")],
     queryFn: ({ pageParam }) => api.transfers(wallet.id, { page_key: pageParam || undefined, limit: 25, networks: isEvm ? nets.join(",") : undefined }),
     getNextPageParam: (last) => last.next_page || undefined,
-    enabled: !isEvm || nets.length > 0,
+    enabled: (isEvm && nets.length > 0) || isSolana || unsupported,
   });
   const items = q.data?.pages.flatMap((p) => p.transfers) || [];
   const partial = q.data?.pages.flatMap((p) => p.partial_errors) || [];
@@ -34,7 +36,8 @@ export const TransfersTable = ({ wallet }) => {
           <NetworkPicker type="evm" value={nets} onChange={setNets} max={5} allowedIds={wallet.networks} testPrefix="transfers-network" />
         </div>
       )}
-      {!isEvm && <p className="mb-4 text-xs text-muted-foreground" data-testid="solana-history-note">Solana: a Alchemy retorna a lista de transações (assinatura, data e status). Valores e tokens movimentados não são exibidos.</p>}
+      {isSolana && <p className="mb-4 text-xs text-muted-foreground" data-testid="solana-history-note">Solana: a Alchemy retorna a lista de transações (assinatura, data e status). Valores e tokens movimentados não são exibidos.</p>}
+      {unsupported && <p className="mb-4 text-xs text-muted-foreground" data-testid="unsupported-history-note">Histórico de movimentações ainda não disponível para {wallet.chain_type === "tron" ? "TRON" : "Bitcoin"} — só o saldo é consultado.</p>}
       {q.isError && <p className="py-6 text-sm text-destructive" data-testid="transfers-error">{errMsg(q.error)}</p>}
       {partial.length > 0 && <p className="mb-3 text-xs text-orange-400" data-testid="transfers-partial">Algumas redes/categorias não retornaram: {[...new Set(partial.map((p) => p.network))].map(netName).join(", ")}</p>}
       {q.isLoading && <p className="py-10 text-center text-sm text-muted-foreground" data-testid="transfers-loading">Consultando a Alchemy…</p>}
@@ -71,7 +74,7 @@ export const TransfersTable = ({ wallet }) => {
           );
         })}
       </ul>
-      {!q.isLoading && !q.isError && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground" data-testid="transfers-empty">Nenhuma movimentação encontrada.</p>}
+      {!unsupported && !q.isLoading && !q.isError && items.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground" data-testid="transfers-empty">Nenhuma movimentação encontrada.</p>}
       {q.hasNextPage && (
         <div className="pt-5 text-center">
           <Button variant="outline" className="rounded-full" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage} data-testid="transfers-load-more-button">

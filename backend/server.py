@@ -118,6 +118,9 @@ async def get_status_checks(limit: int = Query(20, ge=1, le=100)):
 CACHE_TTL_SECONDS = 300
 EVM_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "evm"]
 SOLANA_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "solana"]
+TRON_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "tron"]
+BITCOIN_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "bitcoin"]
+NETWORKS_BY_CHAIN_TYPE = {"evm": EVM_NETWORKS, "solana": SOLANA_NETWORKS, "tron": TRON_NETWORKS, "bitcoin": BITCOIN_NETWORKS}
 MAX_BULK_IMPORT = 8000
 SETTINGS_ID = "app_settings"
 SETTINGS_SESSION_TTL_MINUTES = 120
@@ -208,7 +211,12 @@ async def _assets_for(wallet: dict, refresh: bool = False) -> dict:
             age = (now - datetime.fromisoformat(c["fetched_at"])).total_seconds()
             if age < CACHE_TTL_SECONDS:
                 return {**c["payload"], "fetched_at": c["fetched_at"], "cached": True}
-    payload = await alchemy.fetch_assets(wallet["address"], wallet["networks"])
+    if wallet["chain_type"] == "tron":
+        payload = await alchemy.fetch_tron_balance(wallet["address"])
+    elif wallet["chain_type"] == "bitcoin":
+        payload = await alchemy.fetch_bitcoin_balance(wallet["address"])
+    else:
+        payload = await alchemy.fetch_assets(wallet["address"], wallet["networks"])
     payload["total_usd"] = round(sum(t["value_usd"] or 0 for t in payload["tokens"]), 2)
     payload["unpriced_count"] = sum(1 for t in payload["tokens"] if t["value_usd"] is None)
     fetched_at = now.isoformat()
@@ -226,7 +234,9 @@ async def _assets_for(wallet: dict, refresh: bool = False) -> dict:
 
 async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
     by_addr = {w["address"]: w for w in wallets}
-    items = [{"address": w["address"], "networks": w["networks"]} for w in wallets]
+    evm_sol_items = [{"address": w["address"], "networks": w["networks"]} for w in wallets if w["chain_type"] in ("evm", "solana")]
+    tron_addrs = [w["address"] for w in wallets if w["chain_type"] == "tron"]
+    btc_addrs = [w["address"] for w in wallets if w["chain_type"] == "bitcoin"]
     state = {"processed": 0, "with_balance": 0}
 
     async def on_chunk(result: dict):
@@ -254,8 +264,19 @@ async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
             state["processed"] += 1
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"processed": state["processed"], "with_balance": state["with_balance"]}})
 
+    async def on_single(addr, res):
+        await on_chunk({addr: res})
+
+    tasks = []
+    if evm_sol_items:
+        tasks.append(alchemy.fetch_assets_bulk(evm_sol_items, on_chunk=on_chunk))
+    if tron_addrs:
+        tasks.append(alchemy.fetch_tron_balances_bulk(tron_addrs, on_single))
+    if btc_addrs:
+        tasks.append(alchemy.fetch_bitcoin_balances_bulk(btc_addrs, on_single))
     try:
-        await alchemy.fetch_assets_bulk(items, on_chunk=on_chunk)
+        if tasks:
+            await asyncio.gather(*tasks)
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "done"}})
     except Exception:
         logger.exception("scan job %s failed", job_id)
@@ -321,7 +342,7 @@ async def bulk_import_wallets(body: BulkImportIn):
             "address": addr,
             "address_key": key,
             "chain_type": chain_type,
-            "networks": EVM_NETWORKS if chain_type == "evm" else SOLANA_NETWORKS,
+            "networks": NETWORKS_BY_CHAIN_TYPE[chain_type],
             "source": "seed_import",
             "derivation_index": item.derivation_index,
             "balance_usd": 0.0,
@@ -392,7 +413,7 @@ async def create_wallet(body: WalletIn):
     address = body.address.strip()
     chain_type = alchemy.detect_chain_type(address)
     if not chain_type:
-        raise HTTPException(422, "Endereço não reconhecido. A Alchemy atende endereços EVM (0x…) e Solana; Bitcoin e similares não são suportados.")
+        raise HTTPException(422, "Endereço não reconhecido. Formatos aceitos: EVM (0x…), Solana, TRON (T…) e Bitcoin (1…, 3… ou bc1…).")
     networks = _validate_networks(chain_type, body.networks)
     key = address.lower() if chain_type == "evm" else address
     if await db.wallets.find_one({"address_key": key}):
@@ -466,7 +487,9 @@ async def wallet_transfers(wallet_id: str, page_key: Optional[str] = None, limit
             if len(nets) > 5:
                 raise HTTPException(422, "A Alchemy aceita no máximo 5 redes por consulta de histórico.")
             return await alchemy.fetch_evm_transfers(w["address"], nets, page_key, limit)
-        return await alchemy.fetch_solana_signatures(w["address"], page_key, limit)
+        if w["chain_type"] == "solana":
+            return await alchemy.fetch_solana_signatures(w["address"], page_key, limit)
+        return {"transfers": [], "partial_errors": [], "next_page": None, "unsupported": True}
     except AlchemyError as e:
         raise HTTPException(e.status, e.message)
 

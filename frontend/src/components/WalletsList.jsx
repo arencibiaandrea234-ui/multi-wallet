@@ -145,8 +145,13 @@ export const WalletsList = () => {
                 <td className="py-3 pl-4 pr-3 font-medium">
                   <div className="flex items-center gap-2">
                     {w.label}
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${w.chain_type === "solana" ? "bg-fuchsia-500/15 text-fuchsia-300" : "bg-sky-500/15 text-sky-300"}`} data-testid="wallet-row-chain-badge">
-                      {w.chain_type === "solana" ? "SOL" : "EVM"}
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                        { solana: "bg-fuchsia-500/15 text-fuchsia-300", tron: "bg-red-500/15 text-red-300", bitcoin: "bg-amber-500/15 text-amber-300" }[w.chain_type] || "bg-sky-500/15 text-sky-300"
+                      }`}
+                      data-testid="wallet-row-chain-badge"
+                    >
+                      {{ solana: "SOL", tron: "TRX", bitcoin: "BTC" }[w.chain_type] || "EVM"}
                     </span>
                   </div>
                 </td>

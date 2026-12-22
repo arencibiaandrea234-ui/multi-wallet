@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, errMsg } from "@/lib/api";
-import { deriveEvmAddresses, deriveSolanaAddresses, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
 import { MAX_QUEUE_ACTIVE, MAX_WALLETS, PAUSE_SECONDS, useImportQueue } from "@/lib/importQueueStore";
 
@@ -164,13 +164,14 @@ export default function ImportSeed() {
     setResult1(null);
     try {
       await new Promise((r) => setTimeout(r, 0));
-      const derivedEvm = deriveEvmAddresses(phrase, count);
-      const derivedSol = deriveSolanaAddresses(phrase, count);
-      const { job_id, queued, duplicates, invalid } = await api.bulkImport([
-        ...derivedEvm.map((d) => ({ address: d.address, derivation_index: d.index, chain_type: "evm" })),
-        ...derivedSol.map((d) => ({ address: d.address, derivation_index: d.index, chain_type: "solana", label: `Conta ${d.index} SOL` })),
-      ]);
-      saveAddressPhrases([...derivedEvm, ...derivedSol].map((d) => ({ address: d.address, phrase })));
+      const entries = [];
+      for (let idx = 0; idx < count; idx++) {
+        for (const e of deriveAllChainsAt(phrase, idx)) entries.push({ ...e, index: idx });
+      }
+      const { job_id, queued, duplicates, invalid } = await api.bulkImport(
+        entries.map((en) => ({ address: en.address, chain_type: en.chain_type, derivation_index: en.index, label: `Conta ${en.index} ${en.labelTag}` }))
+      );
+      saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase })));
       setProgress1({ total: queued, processed: 0, status: queued ? "running" : "done" });
       const job = queued ? await poll(job_id, setProgress1) : await api.importJob(job_id);
       setProgress1(job);
@@ -210,7 +211,7 @@ export default function ImportSeed() {
         <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/15 text-primary"><KeyRound className="h-5 w-5" /></span>
         <div>
           <h1 className="text-xl font-semibold">Importar por frase de recuperação</h1>
-          <p className="text-xs text-muted-foreground">Gera contas EVM (Ethereum, Base, Arbitrum, Optimism, Polygon, BNB, Avalanche, zkSync, Linea, Scroll, Berachain, Monad, Unichain, World Chain, HyperEVM, Celo, Gnosis, Soneium, Ink, Zora) e Solana a partir de frases de 12 palavras.</p>
+          <p className="text-xs text-muted-foreground">Gera contas EVM (Ethereum, Base, Arbitrum, Optimism, Polygon, BNB, Avalanche, zkSync, Linea, Scroll, Berachain, Monad, Unichain, World Chain, HyperEVM, Celo, Gnosis, Soneium, Ink, Zora), Solana, TRON e Bitcoin (nativo e segwit) a partir de frases de 12 palavras.</p>
         </div>
       </div>
 

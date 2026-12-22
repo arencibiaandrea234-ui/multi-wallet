@@ -3,13 +3,20 @@ import { Copy, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { derivationPath, solanaDerivationPath } from "@/lib/mnemonic";
+import { derivationPath, solanaDerivationPath, tronDerivationPath, btcLegacyDerivationPath, btcSegwitDerivationPath } from "@/lib/mnemonic";
 import { getPhraseForAddress } from "@/lib/seedSession";
+
+const pathFor = (wallet) => {
+  if (wallet.chain_type === "solana") return solanaDerivationPath(wallet.derivation_index);
+  if (wallet.chain_type === "tron") return tronDerivationPath(wallet.derivation_index);
+  if (wallet.chain_type === "bitcoin") return wallet.address?.startsWith("bc1") ? btcSegwitDerivationPath(wallet.derivation_index) : btcLegacyDerivationPath(wallet.derivation_index);
+  return derivationPath(wallet.derivation_index);
+};
 
 export const WalletPhraseModal = ({ wallet, open, onOpenChange }) => {
   const [reveal, setReveal] = useState(false);
   const phrase = wallet.source === "seed_import" ? getPhraseForAddress(wallet.address) : null;
-  const path = wallet.chain_type === "solana" ? solanaDerivationPath(wallet.derivation_index) : derivationPath(wallet.derivation_index);
+  const path = pathFor(wallet);
   const copy = (text, label) => navigator.clipboard.writeText(text).then(() => toast.success(`${label} copiado(a)`));
 
   return (

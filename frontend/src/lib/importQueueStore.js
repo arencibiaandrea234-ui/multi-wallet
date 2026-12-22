@@ -2,7 +2,7 @@ import { createContext, useContext, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errMsg } from "@/lib/api";
-import { deriveEvmAddressAt, deriveSolanaAddressAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
 
 export const MAX_WALLETS = 8000;
@@ -95,8 +95,7 @@ export function ImportQueueProvider({ children }) {
     for (let i = 0; i < toProcess.length; i++) {
       const phrase = toProcess[i].phrase;
       const lineNumber = toProcess[i].lineNumber;
-      entries.push({ phrase, lineNumber, chain_type: "evm", address: deriveEvmAddressAt(phrase, 0) });
-      entries.push({ phrase, lineNumber, chain_type: "solana", address: deriveSolanaAddressAt(phrase, 0) });
+      for (const e of deriveAllChainsAt(phrase, 0)) entries.push({ ...e, phrase, lineNumber });
       if (i % 40 === 0) {
         updateQueueItem(item.id, { progress: { label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 } });
         await new Promise((r) => setTimeout(r, 0));
@@ -110,7 +109,7 @@ export function ImportQueueProvider({ children }) {
           address: en.address,
           chain_type: en.chain_type,
           derivation_index: 0,
-          label: `Frase ${batchTag} L${en.lineNumber} ${en.chain_type === "solana" ? "SOL" : "EVM"}`,
+          label: `Frase ${batchTag} L${en.lineNumber} ${en.labelTag}`,
         }))
       ));
     } catch (err) {
