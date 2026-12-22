@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Clock, Eye, EyeOff, KeyRound, ShieldAlert, Trash2, Upload } from "lucide-react";
+import { Clock, Eye, EyeOff, KeyRound, Pause, Play, ShieldAlert, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -52,19 +52,31 @@ const QUEUE_LABELS = {
   error: "Erro",
 };
 
-function QueueItemRow({ item, index, onRemove }) {
+function QueueItemRow({ item, index, onRemove, onTogglePause }) {
   const pct = item.progress?.total ? ((item.progress.processed || 0) / item.progress.total) * 100 : item.progress?.pct || 0;
+  const isPaused = item.status === "checking" && item.progress?.paused;
   return (
     <div className="rounded-2xl border border-border p-4" data-testid={`import-queue-item-${index}`}>
       <div className="flex items-center justify-between gap-3">
         <p className="truncate text-sm font-medium" data-testid={`import-queue-item-${index}-name`}>{item.name}</p>
         <div className="flex items-center gap-3">
           <span
-            className={`text-xs ${item.status === "error" ? "text-destructive" : item.status === "done" ? "text-emerald-400" : "text-muted-foreground"}`}
+            className={`text-xs ${item.status === "error" ? "text-destructive" : item.status === "done" ? "text-emerald-400" : isPaused ? "text-amber-400" : "text-muted-foreground"}`}
             data-testid={`import-queue-item-${index}-status`}
           >
-            {QUEUE_LABELS[item.status] || item.status}
+            {isPaused ? "Pausado" : QUEUE_LABELS[item.status] || item.status}
           </span>
+          {item.status === "checking" && (
+            <button
+              type="button"
+              onClick={() => onTogglePause(item.id)}
+              data-testid={`import-queue-item-${index}-pause-toggle`}
+              className="text-muted-foreground transition-colors hover:text-foreground"
+              aria-label={isPaused ? "Continuar verificação" : "Pausar verificação"}
+            >
+              {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            </button>
+          )}
           {item.status === "queued" && (
             <button type="button" onClick={() => onRemove(item.id)} data-testid={`import-queue-item-${index}-remove`} className="text-muted-foreground transition-colors hover:text-destructive" aria-label="Remover da fila">
               <Trash2 className="h-3.5 w-3.5" />
@@ -75,7 +87,7 @@ function QueueItemRow({ item, index, onRemove }) {
       {(item.status === "deriving" || item.status === "importing" || item.status === "checking") && (
         <div className="mt-3 space-y-1.5">
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>{item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
+            <span>{isPaused ? "Verificação pausada" : item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
             {item.progress?.with_balance !== undefined && <span>{item.progress.with_balance} com saldo</span>}
           </div>
           <Progress value={pct} />
@@ -111,7 +123,7 @@ export default function ImportSeed() {
   const fileRef = useRef(null);
   const [bulkText, setBulkText] = useState("");
   const [reveal2, setReveal2] = useState(false);
-  const { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue } = useImportQueue();
+  const { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, togglePauseItem } = useImportQueue();
 
   const wordCount = phrase.trim().split(/\s+/).filter(Boolean).length;
   const valid = wordCount === 12 && isValidMnemonic(phrase);
@@ -325,7 +337,7 @@ export default function ImportSeed() {
                 </button>
               </div>
               {queue.map((item, idx) => (
-                <QueueItemRow key={item.id} item={item} index={idx} onRemove={removeFromQueue} />
+                <QueueItemRow key={item.id} item={item} index={idx} onRemove={removeFromQueue} onTogglePause={togglePauseItem} />
               ))}
               {pauseSecondsLeft !== null && (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="import-queue-pause">

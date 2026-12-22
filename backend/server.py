@@ -232,12 +232,18 @@ async def _assets_for(wallet: dict, refresh: bool = False) -> dict:
     return {**payload, "fetched_at": fetched_at, "cached": False}
 
 
+_job_pause_events: dict[str, asyncio.Event] = {}
+
+
 async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
     by_addr = {w["address"]: w for w in wallets}
     evm_sol_items = [{"address": w["address"], "networks": w["networks"]} for w in wallets if w["chain_type"] in ("evm", "solana")]
     tron_addrs = [w["address"] for w in wallets if w["chain_type"] == "tron"]
     btc_addrs = [w["address"] for w in wallets if w["chain_type"] == "bitcoin"]
     state = {"processed": 0, "with_balance": 0}
+    pause_event = asyncio.Event()
+    pause_event.set()
+    _job_pause_events[job_id] = pause_event
 
     async def on_chunk(result: dict):
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -269,11 +275,11 @@ async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
 
     tasks = []
     if evm_sol_items:
-        tasks.append(alchemy.fetch_assets_bulk(evm_sol_items, on_chunk=on_chunk))
+        tasks.append(alchemy.fetch_assets_bulk(evm_sol_items, on_chunk=on_chunk, pause_event=pause_event))
     if tron_addrs:
-        tasks.append(alchemy.fetch_tron_balances_bulk(tron_addrs, on_single))
+        tasks.append(alchemy.fetch_tron_balances_bulk(tron_addrs, on_single, pause_event=pause_event))
     if btc_addrs:
-        tasks.append(alchemy.fetch_bitcoin_balances_bulk(btc_addrs, on_single))
+        tasks.append(alchemy.fetch_bitcoin_balances_bulk(btc_addrs, on_single, pause_event=pause_event))
     try:
         if tasks:
             await asyncio.gather(*tasks)
@@ -281,6 +287,8 @@ async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
     except Exception:
         logger.exception("scan job %s failed", job_id)
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "error"}})
+    finally:
+        _job_pause_events.pop(job_id, None)
 
 
 @api_router.get("/networks")
@@ -369,6 +377,7 @@ async def bulk_import_wallets(body: BulkImportIn):
         "duplicates": duplicates,
         "invalid": invalid,
         "status": "running" if fresh else "done",
+        "paused": False,
         "created_at": now_iso,
     })
     if fresh:
@@ -386,6 +395,26 @@ async def get_import_job(job_id: str):
     return job
 
 
+@api_router.post("/import-jobs/{job_id}/pause")
+async def pause_import_job(job_id: str):
+    event = _job_pause_events.get(job_id)
+    if event is None:
+        raise HTTPException(404, "Importação não encontrada ou já concluída.")
+    event.clear()
+    await db.import_jobs.update_one({"id": job_id}, {"$set": {"paused": True}})
+    return await db.import_jobs.find_one({"id": job_id}, {"_id": 0})
+
+
+@api_router.post("/import-jobs/{job_id}/resume")
+async def resume_import_job(job_id: str):
+    event = _job_pause_events.get(job_id)
+    if event is None:
+        raise HTTPException(404, "Importação não encontrada ou já concluída.")
+    event.set()
+    await db.import_jobs.update_one({"id": job_id}, {"$set": {"paused": False}})
+    return await db.import_jobs.find_one({"id": job_id}, {"_id": 0})
+
+
 @api_router.post("/wallets/rescan", status_code=202)
 async def rescan_wallets():
     wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).to_list(length=None)
@@ -394,7 +423,7 @@ async def rescan_wallets():
     job_id = str(uuid.uuid4())
     await db.import_jobs.insert_one({
         "id": job_id, "total": len(wallets), "processed": 0, "with_balance": 0,
-        "duplicates": 0, "invalid": 0, "status": "running", "created_at": datetime.now(timezone.utc).isoformat(),
+        "duplicates": 0, "invalid": 0, "status": "running", "paused": False, "created_at": datetime.now(timezone.utc).isoformat(),
     })
     asyncio.create_task(_run_scan_job(job_id, wallets))
     return {"job_id": job_id, "queued": len(wallets)}

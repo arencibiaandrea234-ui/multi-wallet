@@ -159,6 +159,19 @@ export function ImportQueueProvider({ children }) {
     setTimeout(runQueue, 0);
   };
 
+  const togglePauseItem = async (itemId) => {
+    const item = queueRef.current.find((it) => it.id === itemId);
+    const jobId = item?.progress?.id;
+    if (!jobId || item.status !== "checking") return;
+    const paused = !item.progress?.paused;
+    try {
+      const job = paused ? await api.pauseImportJob(jobId) : await api.resumeImportJob(jobId);
+      updateQueueItem(itemId, { progress: job });
+    } catch (err) {
+      toast.error(errMsg(err));
+    }
+  };
+
   const removeFromQueue = (id) => {
     const item = queueRef.current.find((it) => it.id === id);
     if (item && item.status !== "done" && item.status !== "error") {
@@ -171,7 +184,7 @@ export function ImportQueueProvider({ children }) {
 
   const activeQueueCount = queue.filter((it) => it.status !== "done" && it.status !== "error").length;
 
-  const value = { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue };
+  const value = { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, togglePauseItem };
   return <ImportQueueContext.Provider value={value}>{children}</ImportQueueContext.Provider>;
 }
 

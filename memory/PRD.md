@@ -99,3 +99,9 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - Corrigido: cada carteira TRON/Bitcoin com saldo fazia 1 chamada extra à Alchemy só para pegar a cotação (TRX/BTC) — agora a cotação é buscada 1x por lote e reaproveitada.
 - Bitcoin: timeout por provedor reduzido de 15s para 8s e os endereços agora alternam entre blockstream.info e mempool.space (metade em cada), em vez de martelar sempre o mesmo primeiro — dobra o paralelismo seguro (concurrency 2→4) sem sobrecarregar um único provedor gratuito.
 - ACHADO CRÍTICO (não é bug de código): durante a investigação, a chave da Alchemy do usuário passou a responder 403 "The team owning this app is inactive" em TODAS as redes (EVM, Solana, TRON) — a conta/app da Alchemy está inativa/suspensa, provavelmente por limite de uso ultrapassado durante a importação grande de 3682 endereços. Isso explica a queda de velocidade relatada. Usuário avisado para checar o dashboard da Alchemy (billing/limite) e, se preciso, gerar uma chave nova.
+
+### 2026-12-22 — Pausar/continuar a verificação de saldos
+- Pedido do usuário: poder pausar e continuar a verificação de saldos de um item da fila (tela /import) enquanto ele está em "Verificando saldos…".
+- Backend: cada job de verificação (`_run_scan_job`, usado tanto na importação quanto no "Verificar saldos"/rescan) agora tem um `asyncio.Event` de pausa; `POST /api/import-jobs/{id}/pause` e `/resume` pausam/retomam sem perder progresso (o que já foi verificado fica salvo). Campo `paused` no job.
+- Frontend: botão de pausar/continuar (ícone) no item da fila quando o status é "Verificando saldos…"; mostra "Pausado" em âmbar quando pausado.
+- Testado via curl direto: 40 endereços Bitcoin reais, pausado logo após iniciar (processed parou em 0), ficou parado por 5s, retomado, voltou a processar.

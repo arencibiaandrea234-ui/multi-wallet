@@ -225,12 +225,14 @@ def _chunk_by_network_budget(items: list[dict], max_addresses: int = 3, max_netw
     return chunks
 
 
-async def fetch_assets_bulk(items: list[dict], on_chunk=None, concurrency: int = 5) -> None:
+async def fetch_assets_bulk(items: list[dict], on_chunk=None, concurrency: int = 5, pause_event: asyncio.Event | None = None) -> None:
     url = f"{HOST}/data/v1/{_key()}/assets/tokens/by-address"
     sem = asyncio.Semaphore(concurrency)
     chunks = _chunk_by_network_budget(items)
 
     async def run(chunk):
+        if pause_event is not None:
+            await pause_event.wait()
         async with sem:
             try:
                 data = await _request(
@@ -425,12 +427,14 @@ async def fetch_tron_balance(address: str, trx_price: Decimal | None = None) -> 
     return {"tokens": tokens, "partial_errors": [], "error": None}
 
 
-async def fetch_tron_balances_bulk(addresses: list[str], on_result, concurrency: int = 5) -> None:
+async def fetch_tron_balances_bulk(addresses: list[str], on_result, concurrency: int = 5, pause_event: asyncio.Event | None = None) -> None:
     prices = await _fetch_prices_by_symbol(["TRX"])
     trx_price = prices.get("TRX")
     sem = asyncio.Semaphore(concurrency)
 
     async def run(addr):
+        if pause_event is not None:
+            await pause_event.wait()
         async with sem:
             try:
                 res = await fetch_tron_balance(addr, trx_price=trx_price)
@@ -477,13 +481,15 @@ async def fetch_bitcoin_balance(address: str, btc_price: Decimal | None = None, 
     return {"tokens": tokens, "partial_errors": [], "error": None}
 
 
-async def fetch_bitcoin_balances_bulk(addresses: list[str], on_result, concurrency: int = 4) -> None:
+async def fetch_bitcoin_balances_bulk(addresses: list[str], on_result, concurrency: int = 4, pause_event: asyncio.Event | None = None) -> None:
     # Free public indexers, no API key: split load across both providers to avoid tripping one's rate limit.
     prices = await _fetch_prices_by_symbol(["BTC"])
     btc_price = prices.get("BTC")
     sem = asyncio.Semaphore(concurrency)
 
     async def run(addr, idx):
+        if pause_event is not None:
+            await pause_event.wait()
         providers = BTC_PUBLIC_APIS if idx % 2 == 0 else list(reversed(BTC_PUBLIC_APIS))
         async with sem:
             try:
