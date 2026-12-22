@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 9: tested TRON and Bitcoin (legacy and segwit) next to EVM and Solana. BACKEND: 14/16 pytest pass (tests/test_tron_bitcoin.py). Bulk-import of the TRON address TN3W4H... and the BTC addresses bc1qxy2... and 1LqBGS... gave queued=3, invalid=0, and the job finished as 'done'. The chain_type and networks values were right (['tron-mainnet'], ['bitcoin-mainnet']). TRON came to about US$54k (163,779 TRX ≈ $45.7k + 8,445 USDT). bc1qxy2 came to about US$182k (4.009 BTC at $45,396). The legacy 1LqBGS... address shows US$0. That is correct: on-chain funded_txo_sum equals spent_txo_sum, confirmed on both blockstream and mempool. It is not an app bug. /assets works for all 3. /transfers returns 200 with transfers:[] and unsupported:true for all 3, with no 500s. Re-importing counts as duplicates. A chain_type mismatch gives 422. A malformed TRON address (bad checksum or short) and a legacy BTC address with a bad checksum give 422 with a clear message. FAILED: a malformed bc1 address (bad bech32 checksum, or garbage 'bc1qzzzz...') is ACCEPTED with 201 (bug). FRONTEND: the UI login works. A .txt file with 'abandon...about' gave 'Concluído · 5 importadas' in the queue. The 5 derived addresses match the known BIP44/84 test vectors: TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH, 1LqBGSKuX5yYUonjxT5qGfpUsXKYYWeabA, bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu, plus 0x9858... and HAgk14.... On '/', the TRX badge shows on the TRX row (US$71.046,18, top of the list) and the SOL row has its badge. The TRX modal shows the path m/44'/195'/0'/0/0. The TRX and BTC detail pages show 'Histórico ... não disponível para TRON/Bitcoin' with no error. All 5 test wallets were deleted one by one with the detail page trash button. Regression: the overview loads with 1471 wallets (then 1466 after cleanup), 30 pages. Filters Todas/Com saldo/Zeradas give 30/4/26 pages. Exportar CSV downloads a correct file (tipo=tron shows up). No page errors.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/wallets, POST /api/wallets/bulk-import (alchemy.detect_chain_type)", "issue": "BTC_BECH32_RE = ^bc1[a-z0-9]{25,90}$ only checks the pattern. There is no bech32/bech32m checksum check, and characters outside the bech32 alphabet (b, i, o, 1 after the prefix) are accepted. So 'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlx' (a one-character typo) and 'bc1qzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' are saved with 201. Fix: decode with the bech32 lib (python 'bech32' package, or segwit_addr reference code: hrp='bc', witver 0 → bech32 with a 20/32-byte program, witver 1+ → bech32m) and return None if it is invalid."},
+      {"endpoint": "alchemy.fetch_tron_balance", "issue": "The getaccount POST is not wrapped in try/except httpx.RequestError, and acc_resp.json() can raise on a non-JSON body. On a network or timeout error, GET /wallets/{id}/assets returns 500 instead of a clear 502. In _run_scan_job the exception escapes fetch_tron_balances_bulk, because it only catches AlchemyError. That aborts asyncio.gather and marks the whole import job as 'error' while the EVM/SOL scans are still running. The same json() risk exists in fetch_bitcoin_balance (r.json() on a 200 with HTML). Wrap these calls and convert errors to AlchemyError."},
+      {"endpoint": "alchemy.fetch_bitcoin_balance", "issue": "Only chain_stats is used, so unconfirmed (mempool_stats) funds are ignored. This is acceptable, but should be documented. The price is fetched only when raw>0, which is fine."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Wallet detail header", "issues": ["The network chip shows the raw id 'tron-mainnet' / 'bitcoin-mainnet' (and raw ids like zksync-mainnet for some EVM chains) instead of the friendly name ('TRON', 'Bitcoin'), even though /api/networks has the names", "'1 ativos com saldo' has a singular/plural grammar mismatch"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_tron_bitcoin.py", "/app/test_reports/pytest/pytest_iter9.xml"],
+  "action_items": [
+    "Add bech32/bech32m checksum validation for bc1 addresses in detect_chain_type (malformed bc1 is currently accepted with 201)",
+    "Catch httpx.RequestError/ValueError in fetch_tron_balance (getaccount) and fetch_bitcoin_balance json parsing, and raise AlchemyError, so /assets never returns 500 and a bulk job is not marked 'error'",
+    "Optional: show friendly network names in the detail page chips; fix the '1 ativos' plural"
+  ],
+  "critical_code_review_comments": [
+    "deriveTronAddressAt and deriveBitcoinAddressesAt produce the correct BIP44 (195'/0') and BIP84 addresses. They were checked in node against the known 'abandon...about' vectors.",
+    "WalletPhraseModal chooses the BTC path by the address prefix (bc1 → m/84', otherwise m/44'/0'). This is correct for what is imported. A '3...' P2SH address added by hand would get the m/44' path, but manual wallets have no derivation_index anyway.",
+    "fetch_tron_balance prices USDT/USDC at a hardcoded 1.0 USD. That is acceptable, but a depeg would not show.",
+    "DELETE /api/wallets was NOT called. All cleanup was done by id."
+  ],
+  "updated_files": ["/app/backend/tests/test_tron_bitcoin.py"],
+  "success_rate": {"backend": "87.5% (14/16; the 2 failures are the bech32 validation bug)", "frontend": "100%"},
+  "seed_data_creation": "None kept. 3 pytest wallets (TN3W4H..., bc1qxy2..., 1LqBGS...) and the 2 'TEST_bad' bc1 wallets that were wrongly accepted were deleted by id. The 5 UI wallets from 'abandon...about' were deleted with the detail page trash button. The DB is 1466 (733 evm + 733 solana) before and after.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login: POST /api/auth/login {username:'donas', password:'Ads102030@@'}. The DB holds 1466 REAL wallets, so never call DELETE /api/wallets. The 'abandon...about' TRON address TUEZSd... has about $71k (TRX), so it is top of the list and opens the phrase modal. Its BTC legacy and segwit addresses are $0. The legacy 1LqBGS... is fully spent (0 BTC). Run the tests with: pytest tests/test_tron_bitcoin.py -n 0 (it cleans up by id)."
+}
