@@ -76,3 +76,11 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - `seedSession.js` não normaliza mais para minúsculas endereços que não começam com "0x" (Solana é case-sensitive).
 - Lista de carteiras: badge "EVM"/"SOL" ao lado do nome; modal de frase mostra o caminho de derivação certo por tipo.
 - Testado (iteration_8): backend 6/6 (novo `test_solana_bulk_import.py`), frontend OK (fila de arquivo, aba de conta única, filtros, CSV). Corrigido depois: testes antigos (`test_wallets_api.py` etc.) ficavam 401 pelo login global — adicionado `tests/conftest.py` que faz login automático nos testes.
+
+### 2026-12-22 — 8 redes EVM novas (zkSync, Linea, Scroll, Berachain, Monad, Unichain, World Chain, HyperEVM)
+- Pesquisado/testado direto na Alchemy do usuário antes de implementar: essas 8 funcionam no Portfolio (mesmo endereço 0x); Mantle e Blast não são suportadas pelo Portfolio (erro "Unsupported network"); Sui, Aptos, TRON e Bitcoin estão desativadas na chave atual (403 "not enabled for this app", precisam ser ativadas no painel Alchemy) e não têm Portfolio unificado — ficaram fora desta etapa, usuário escolheu só as 8 EVM novas.
+- `alchemy.NETWORKS` (backend/alchemy.py) ganhou as 8 redes; `EVM_NETWORKS` (carteiras importadas por frase/bulk) e `GET /api/networks` (seletor manual) já refletem automaticamente (lista dinâmica, sem endpoint hardcoded no frontend).
+- Bug corrigido: `WalletIn.networks`/`WalletUpdate.networks` tinham `max_length=10`, o que bloquearia cadastro manual de carteira EVM com as 15 redes; subido para 30.
+- Filtro de tokens sem saldo/sem preço (spam) já existia (`_parse_token` descarta saldo zero; `AssetsTable.jsx` esconde os sem preço atrás de um botão "mostrar") — mantido sem alteração.
+- Atenção/custo: cada carteira EVM agora consulta 15 redes em vez de 7; como o limite real da Alchemy é 20 combinações endereço×rede por chamada, cada chamada passa a cobrir só 1 carteira (antes cobria ~2) — a verificação de saldo em lote fica ~2x mais lenta e usa mais créditos para o mesmo número de carteiras. Concorrência (5 chamadas simultâneas) e retentativa com espera em 429 já existiam e foram mantidas.
+- Testado com chamadas reais (não só testing agent): carteira Vitalik com as 15 redes retornou US$14.161,68 agregados; bulk-import com 2 endereços gerou carteiras com 15 redes cada e saldo correto.

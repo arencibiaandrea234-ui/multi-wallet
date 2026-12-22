@@ -165,12 +165,12 @@ async def _load_alchemy_override() -> None:
 class WalletIn(BaseModel):
     label: str = Field(min_length=1, max_length=60, pattern=r"\S")
     address: str = Field(min_length=1, max_length=100)
-    networks: List[str] = Field(min_length=1, max_length=10)
+    networks: List[str] = Field(min_length=1, max_length=30)
 
 
 class WalletUpdate(BaseModel):
     label: Optional[str] = Field(default=None, min_length=1, max_length=60, pattern=r"\S")
-    networks: Optional[List[str]] = Field(default=None, min_length=1, max_length=10)
+    networks: Optional[List[str]] = Field(default=None, min_length=1, max_length=30)
 
 
 class BulkWalletItem(BaseModel):

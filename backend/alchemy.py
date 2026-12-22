@@ -18,6 +18,14 @@ NETWORKS = {
     "polygon-mainnet": {"name": "Polygon", "type": "evm", "symbol": "POL", "decimals": 18},
     "bnb-mainnet": {"name": "BNB Chain", "type": "evm", "symbol": "BNB", "decimals": 18},
     "avax-mainnet": {"name": "Avalanche", "type": "evm", "symbol": "AVAX", "decimals": 18},
+    "zksync-mainnet": {"name": "zkSync", "type": "evm", "symbol": "ETH", "decimals": 18},
+    "linea-mainnet": {"name": "Linea", "type": "evm", "symbol": "ETH", "decimals": 18},
+    "scroll-mainnet": {"name": "Scroll", "type": "evm", "symbol": "ETH", "decimals": 18},
+    "berachain-mainnet": {"name": "Berachain", "type": "evm", "symbol": "BERA", "decimals": 18},
+    "monad-mainnet": {"name": "Monad", "type": "evm", "symbol": "MON", "decimals": 18},
+    "unichain-mainnet": {"name": "Unichain", "type": "evm", "symbol": "ETH", "decimals": 18},
+    "worldchain-mainnet": {"name": "World Chain", "type": "evm", "symbol": "ETH", "decimals": 18},
+    "hyperliquid-mainnet": {"name": "HyperEVM", "type": "evm", "symbol": "HYPE", "decimals": 18},
     "solana-mainnet": {"name": "Solana", "type": "solana", "symbol": "SOL", "decimals": 9},
 }
 
