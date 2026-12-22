@@ -69,3 +69,10 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - Usuário pediu login para o painel (antes só /settings tinha senha). Usuário/senha únicos vindos dos segredos `APP_LOGIN_USER`/`APP_LOGIN_PASSWORD` (não ficam no código).
 - Backend: middleware protege todo `/api/*` (exceto `GET /api/` e `POST /api/auth/login`); sessão por token Bearer em `app_sessions` (7 dias); bloqueio de 60s após 8 falhas seguidas. Frontend: `AuthGate` (tela de login, botão Sair no topo), token em localStorage, interceptor axios; Exportar CSV passou a baixar via axios (com token).
 - Testado (iteration_7): backend 24/24, frontend OK. /settings mantém a 2ª senha própria.
+
+### 2026-12-22 — Importação por frase passa a gerar também o endereço Solana
+- Cada frase de 12 palavras agora deriva 2 endereços (EVM m/44'/60'/0'/0/i e Solana m/44'/501'/i'/0', libs ed25519-hd-key+@noble/ed25519+bs58, cálculo só no navegador) e envia os dois ao bulk-import; aplica-se à aba de arquivo e à aba "uma frase, várias contas".
+- Backend (`BulkWalletItem.chain_type`): valida o tipo do endereço, usa `address_key` case-sensitive para Solana (corrige bug que quebraria duplicatas), networks EVM (7 redes) ou `["solana-mainnet"]`.
+- `seedSession.js` não normaliza mais para minúsculas endereços que não começam com "0x" (Solana é case-sensitive).
+- Lista de carteiras: badge "EVM"/"SOL" ao lado do nome; modal de frase mostra o caminho de derivação certo por tipo.
+- Testado (iteration_8): backend 6/6 (novo `test_solana_bulk_import.py`), frontend OK (fila de arquivo, aba de conta única, filtros, CSV). Corrigido depois: testes antigos (`test_wallets_api.py` etc.) ficavam 401 pelo login global — adicionado `tests/conftest.py` que faz login automático nos testes.

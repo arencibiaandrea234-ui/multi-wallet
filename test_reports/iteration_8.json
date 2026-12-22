@@ -1,0 +1,32 @@
+{
+  "summary": "Iteration 8: tested Solana derivation and import next to EVM. BACKEND: 6/6 pytest pass (tests/test_solana_bulk_import.py). A mixed evm+solana bulk-import queued 2 and the job finished. GET /api/wallets showed the right chain_type. EVM has 7 networks and Solana has ['solana-mainnet']. The SOL wallet HAgk14... has balance_usd>0 (about US$150). Re-importing an EVM address in lowercase plus the same SOL address counts as 2 duplicates. A chain_type mismatch counts as invalid (422 when all items are invalid, 202 with invalid=1 when mixed). Leaving chain_type out defaults to evm. An unknown chain_type is rejected. Neither gave a 500. The CSV has tipo=solana, and /wallets/{id}/assets for SOL returns total_usd>0. FRONTEND: login works. A bulk .txt with the 'abandon...about' phrase showed the indicator, then the queue said 'Concluído · 2 importadas'. '/' shows 'Frase ... L1 SOL' (badge SOL, HAgk14..., US$150,07) and 'Frase ... L1 EVM' (badge EVM, 0x9858Ef...). The SOL modal shows path m/44'/501'/0'/0' and the same phrase from the session. The 'Uma frase, várias contas' tab with count=2 ('legal winner...yellow') gave '4 carteiras importadas': Conta 0/1 EVM and Conta 0 SOL/Conta 1 SOL. The Conta 1 SOL modal shows m/44'/501'/1'/0'. Filters Todas/Com saldo/Zeradas gave 6/3/3. Exportar CSV downloaded a correct file with tipo solana. No page errors.",
+  "backend_issues": {"critical": [], "minor": [
+    {"endpoint": "tests (regression)", "issue": "The older test files (test_bulk_import, test_balance_filter, test_export_csv, test_wallets_api, test_bulk_label) do not send the Bearer token. Since the global login was added they fail or error with 401 (27 failed, 25 errors). Only test_app_auth and the new test_solana_bulk_import pass. They need an authenticated session fixture (conftest.py)."}
+  ]},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "ImportSeed / importQueueStore Solana derivation", "issue": "deriveSolanaAddressAt returns null on any error. A null address in the payload fails Pydantic (address: str), so the whole batch gets 422, EVM included. Better to filter out null addresses before sending. This did not happen in testing.", "affected_selectors": ["import-seed-submit-button", "import-seed-file-input"]}
+    ],
+    "design_issues": [
+      {"screen": "Overview wallets table", "issues": ["Labels are inconsistent. On the single-phrase tab EVM accounts are named 'Conta 0' with no 'EVM' suffix, while Solana accounts are 'Conta 0 SOL'. The bulk tab uses '... EVM' and '... SOL'. The badge makes up for it, but the names could be unified."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_solana_bulk_import.py", "/app/test_reports/pytest/pytest_iter8.xml"],
+  "action_items": [
+    "Add a conftest.py fixture with an authenticated session to the older backend tests (they are 401 since the global login)",
+    "In ImportSeed/importQueueStore, filter out entries with a null address before bulkImport (optional hardening)",
+    "Optional: label single-tab EVM accounts 'Conta N EVM' for consistency"
+  ],
+  "critical_code_review_comments": [
+    "The EVM path in WalletPhraseModal (m/44'/60'/0'/0/{i}) could not be checked in the UI, because the EVM test wallets had $0 balance and a row click only opens the modal when balance>0. Checked by code review: derivationPath(index) gives m/44'/60'/0'/0/0.",
+    "Solana derivation matches the Phantom standard: 'abandon...about' gives HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk, checked both in node and in the browser.",
+    "DELETE /api/wallets (delete_many with no filter) was not used. Cleanup was done by id."
+  ],
+  "updated_files": ["/app/backend/tests/test_solana_bulk_import.py"],
+  "success_rate": {"backend": "100% (new feature tests)", "frontend": "100%"},
+  "seed_data_creation": "None kept. All wallets created in testing (2 from pytest + 1 extra, 2 from the bulk file, 4 from the single tab) were deleted by id. DB wallets total=0 before and after.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login: POST /api/auth/login {username:'donas', password:'Ads102030@@'}. Row click opens the phrase modal only when balance_usd>0. The abandon...about phrase has a funded SOL wallet (index 0). The 'legal winner...yellow' SOL accounts 0/1 have about $0.03. Older test files need auth."
+}
