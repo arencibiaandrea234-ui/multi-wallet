@@ -63,10 +63,36 @@ def _is_solana_pubkey(address: str) -> bool:
     return pad + (n.bit_length() + 7) // 8 == 32
 
 
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _bech32_polymod(values: list[int]) -> int:
+    gen = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3]
+    chk = 1
+    for v in values:
+        top = chk >> 25
+        chk = ((chk & 0x1FFFFFF) << 5) ^ v
+        for i in range(5):
+            if (top >> i) & 1:
+                chk ^= gen[i]
+    return chk
+
+
+def _is_valid_bech32_btc(address: str) -> bool:
+    if not BTC_BECH32_RE.match(address) or address != address.lower():
+        return False
+    data = address[3:]
+    if any(c not in _BECH32 for c in data):
+        return False
+    values = [ord(c) >> 5 for c in "bc"] + [0] + [ord(c) & 31 for c in "bc"] + [_BECH32.index(c) for c in data]
+    const = _bech32_polymod(values)
+    return const == 1 or const == 0x2BC830A3
+
+
 def detect_chain_type(address: str) -> str | None:
     if EVM_RE.match(address):
         return "evm"
-    if BTC_BECH32_RE.match(address):
+    if _is_valid_bech32_btc(address):
         return "bitcoin"
     if TRON_RE.match(address):
         try:

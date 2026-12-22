@@ -100,7 +100,7 @@ def test_all_duplicates(s):
 # Validation limits
 def test_limits(s):
     assert s.post(f"{API}/wallets/bulk-import", json={"addresses": []}, timeout=T).status_code == 422
-    big = [{"address": HARDHAT[0], "derivation_index": i} for i in range(2001)]
+    big = [{"address": HARDHAT[0], "derivation_index": i} for i in range(8001)]
     assert s.post(f"{API}/wallets/bulk-import", json={"addresses": big}, timeout=T).status_code == 422
     neg = [{"address": HARDHAT[0], "derivation_index": -1}]
     assert s.post(f"{API}/wallets/bulk-import", json={"addresses": neg}, timeout=T).status_code == 422

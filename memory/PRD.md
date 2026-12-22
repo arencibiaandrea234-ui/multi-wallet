@@ -89,3 +89,8 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - Usuário pediu 6 redes novas (Celo, Gnosis, Rootstock, Soneium, Ink, Zora), testadas antes por chamada real à Alchemy (todas responderam 200, sem precisar ativar nada no painel).
 - Limite real da Alchemy descoberto ao testar: no máximo 20 redes por carteira por chamada ("Invalid number of networks. Maximum number of unique networks is 20"). Com as 15 já existentes + 6 nessa lista ia dar 21 — por isso Rootstock (rede Bitcoin via EVM, baixíssima adoção) ficou de fora para não quebrar a consulta de saldo de toda carteira EVM. Total agora: 20 redes EVM + Solana.
 - `alchemy.NETWORKS`: Celo, Gnosis, Soneium, Ink, Zora adicionadas (Rootstock não).
+
+### 2026-12-22 — Verificação TRON + Bitcoin (retomada)
+- Derivação client-side (mnemonic.js) validada com vetor "abandon…about": TRON TUEZSd…WYdH, BTC legacy 1LqBGS…eabA, BTC segwit bc1qcr8te4…fyu (corretos). Backend: TRX/USDT/USDC (Alchemy) e BTC (blockstream/mempool) testados com saldos reais.
+- Corrigido: validação de checksum bech32 em endereços bc1… (antes aceitava endereço inválido). Testes antigos atualizados (23 redes, limite 8000).
+- Ambiente: .env recriados; secrets ALCHEMY_API_KEY, APP_LOGIN_USER, APP_LOGIN_PASSWORD precisam existir (login do app exige).
