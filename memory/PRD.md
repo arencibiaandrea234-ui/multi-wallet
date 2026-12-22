@@ -84,3 +84,8 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - Filtro de tokens sem saldo/sem preço (spam) já existia (`_parse_token` descarta saldo zero; `AssetsTable.jsx` esconde os sem preço atrás de um botão "mostrar") — mantido sem alteração.
 - Atenção/custo: cada carteira EVM agora consulta 15 redes em vez de 7; como o limite real da Alchemy é 20 combinações endereço×rede por chamada, cada chamada passa a cobrir só 1 carteira (antes cobria ~2) — a verificação de saldo em lote fica ~2x mais lenta e usa mais créditos para o mesmo número de carteiras. Concorrência (5 chamadas simultâneas) e retentativa com espera em 429 já existiam e foram mantidas.
 - Testado com chamadas reais (não só testing agent): carteira Vitalik com as 15 redes retornou US$14.161,68 agregados; bulk-import com 2 endereços gerou carteiras com 15 redes cada e saldo correto.
+
+### 2026-12-22 — Mais 5 redes EVM (Celo, Gnosis, Soneium, Ink, Zora)
+- Usuário pediu 6 redes novas (Celo, Gnosis, Rootstock, Soneium, Ink, Zora), testadas antes por chamada real à Alchemy (todas responderam 200, sem precisar ativar nada no painel).
+- Limite real da Alchemy descoberto ao testar: no máximo 20 redes por carteira por chamada ("Invalid number of networks. Maximum number of unique networks is 20"). Com as 15 já existentes + 6 nessa lista ia dar 21 — por isso Rootstock (rede Bitcoin via EVM, baixíssima adoção) ficou de fora para não quebrar a consulta de saldo de toda carteira EVM. Total agora: 20 redes EVM + Solana.
+- `alchemy.NETWORKS`: Celo, Gnosis, Soneium, Ink, Zora adicionadas (Rootstock não).

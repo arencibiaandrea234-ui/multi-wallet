@@ -26,6 +26,11 @@ NETWORKS = {
     "unichain-mainnet": {"name": "Unichain", "type": "evm", "symbol": "ETH", "decimals": 18},
     "worldchain-mainnet": {"name": "World Chain", "type": "evm", "symbol": "ETH", "decimals": 18},
     "hyperliquid-mainnet": {"name": "HyperEVM", "type": "evm", "symbol": "HYPE", "decimals": 18},
+    "celo-mainnet": {"name": "Celo", "type": "evm", "symbol": "CELO", "decimals": 18},
+    "gnosis-mainnet": {"name": "Gnosis", "type": "evm", "symbol": "xDAI", "decimals": 18},
+    "soneium-mainnet": {"name": "Soneium", "type": "evm", "symbol": "ETH", "decimals": 18},
+    "ink-mainnet": {"name": "Ink", "type": "evm", "symbol": "ETH", "decimals": 18},
+    "zora-mainnet": {"name": "Zora", "type": "evm", "symbol": "ETH", "decimals": 18},
     "solana-mainnet": {"name": "Solana", "type": "solana", "symbol": "SOL", "decimals": 9},
 }
 
