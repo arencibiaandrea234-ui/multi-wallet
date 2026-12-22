@@ -1,6 +1,9 @@
 const KEY = "seedAddressMap";
 const MAX_ENTRIES = 8000;
 
+// EVM addresses (0x…) are case-insensitive; Solana base58 addresses are case-sensitive and must be kept as-is.
+const normKey = (address) => (address?.startsWith("0x") ? address.toLowerCase() : address);
+
 const getMap = () => {
   try {
     return JSON.parse(sessionStorage.getItem(KEY) || "{}");
@@ -12,7 +15,7 @@ const getMap = () => {
 export const saveAddressPhrases = (entries) => {
   try {
     const map = getMap();
-    for (const { address, phrase } of entries) map[address.toLowerCase()] = phrase;
+    for (const { address, phrase } of entries) map[normKey(address)] = phrase;
     const keys = Object.keys(map);
     if (keys.length > MAX_ENTRIES) {
       for (const k of keys.slice(0, keys.length - MAX_ENTRIES)) delete map[k];
@@ -23,7 +26,7 @@ export const saveAddressPhrases = (entries) => {
   }
 };
 
-export const getPhraseForAddress = (address) => getMap()[address?.toLowerCase()] || null;
+export const getPhraseForAddress = (address) => getMap()[normKey(address)] || null;
 
 export const hasSeedSession = () => Object.keys(getMap()).length > 0;
 

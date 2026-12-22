@@ -142,7 +142,14 @@ export const WalletsList = () => {
                 onClick={() => onRowClick(w)}
                 className={`border-b border-border/60 transition-colors duration-200 ${w.balance_usd > 0 ? "cursor-pointer hover:bg-primary/5" : "cursor-default opacity-70 hover:bg-accent/20"}`}
               >
-                <td className="py-3 pl-4 pr-3 font-medium">{w.label}</td>
+                <td className="py-3 pl-4 pr-3 font-medium">
+                  <div className="flex items-center gap-2">
+                    {w.label}
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${w.chain_type === "solana" ? "bg-fuchsia-500/15 text-fuchsia-300" : "bg-sky-500/15 text-sky-300"}`} data-testid="wallet-row-chain-badge">
+                      {w.chain_type === "solana" ? "SOL" : "EVM"}
+                    </span>
+                  </div>
+                </td>
                 <td className="py-3 pr-3 font-mono-num text-xs text-muted-foreground">
                   <div className="flex items-center gap-2">
                     {shortAddr(w.address, 8)}

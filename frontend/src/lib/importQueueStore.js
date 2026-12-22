@@ -2,7 +2,7 @@ import { createContext, useContext, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errMsg } from "@/lib/api";
-import { deriveEvmAddressAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { deriveEvmAddressAt, deriveSolanaAddressAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
 
 export const MAX_WALLETS = 8000;
@@ -93,7 +93,10 @@ export function ImportQueueProvider({ children }) {
     const batchTag = new Date().toISOString().slice(5, 16).replace("T", " ");
     const entries = [];
     for (let i = 0; i < toProcess.length; i++) {
-      entries.push({ phrase: toProcess[i].phrase, lineNumber: toProcess[i].lineNumber, address: deriveEvmAddressAt(toProcess[i].phrase, 0) });
+      const phrase = toProcess[i].phrase;
+      const lineNumber = toProcess[i].lineNumber;
+      entries.push({ phrase, lineNumber, chain_type: "evm", address: deriveEvmAddressAt(phrase, 0) });
+      entries.push({ phrase, lineNumber, chain_type: "solana", address: deriveSolanaAddressAt(phrase, 0) });
       if (i % 40 === 0) {
         updateQueueItem(item.id, { progress: { label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 } });
         await new Promise((r) => setTimeout(r, 0));
@@ -103,7 +106,12 @@ export function ImportQueueProvider({ children }) {
     let job_id, queued, duplicates, invalidCount;
     try {
       ({ job_id, queued, duplicates, invalid: invalidCount } = await api.bulkImport(
-        entries.map((en) => ({ address: en.address, derivation_index: 0, label: `Frase ${batchTag} L${en.lineNumber}` }))
+        entries.map((en) => ({
+          address: en.address,
+          chain_type: en.chain_type,
+          derivation_index: 0,
+          label: `Frase ${batchTag} L${en.lineNumber} ${en.chain_type === "solana" ? "SOL" : "EVM"}`,
+        }))
       ));
     } catch (err) {
       updateQueueItem(item.id, { status: "error", error: errMsg(err) });

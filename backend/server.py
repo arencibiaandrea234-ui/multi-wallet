@@ -117,6 +117,7 @@ async def get_status_checks(limit: int = Query(20, ge=1, le=100)):
 
 CACHE_TTL_SECONDS = 300
 EVM_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "evm"]
+SOLANA_NETWORKS = [k for k, v in alchemy.NETWORKS.items() if v["type"] == "solana"]
 MAX_BULK_IMPORT = 8000
 SETTINGS_ID = "app_settings"
 SETTINGS_SESSION_TTL_MINUTES = 120
@@ -176,6 +177,7 @@ class BulkWalletItem(BaseModel):
     address: str
     derivation_index: int = Field(ge=0)
     label: Optional[str] = Field(default=None, max_length=60)
+    chain_type: str = Field(default="evm")
 
 
 class BulkImportIn(BaseModel):
@@ -304,10 +306,11 @@ async def bulk_import_wallets(body: BulkImportIn):
     now_iso = datetime.now(timezone.utc).isoformat()
     for item in body.addresses:
         addr = item.address.strip()
-        if alchemy.detect_chain_type(addr) != "evm":
+        chain_type = alchemy.detect_chain_type(addr)
+        if chain_type is None or chain_type != item.chain_type:
             invalid += 1
             continue
-        key = addr.lower()
+        key = addr.lower() if chain_type == "evm" else addr
         if key in seen:
             duplicates += 1
             continue
@@ -317,8 +320,8 @@ async def bulk_import_wallets(body: BulkImportIn):
             "label": (item.label or "").strip() or f"Conta {item.derivation_index}",
             "address": addr,
             "address_key": key,
-            "chain_type": "evm",
-            "networks": EVM_NETWORKS,
+            "chain_type": chain_type,
+            "networks": EVM_NETWORKS if chain_type == "evm" else SOLANA_NETWORKS,
             "source": "seed_import",
             "derivation_index": item.derivation_index,
             "balance_usd": 0.0,

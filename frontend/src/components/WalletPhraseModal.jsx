@@ -3,12 +3,13 @@ import { Copy, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { derivationPath } from "@/lib/mnemonic";
+import { derivationPath, solanaDerivationPath } from "@/lib/mnemonic";
 import { getPhraseForAddress } from "@/lib/seedSession";
 
 export const WalletPhraseModal = ({ wallet, open, onOpenChange }) => {
   const [reveal, setReveal] = useState(false);
   const phrase = wallet.source === "seed_import" ? getPhraseForAddress(wallet.address) : null;
+  const path = wallet.chain_type === "solana" ? solanaDerivationPath(wallet.derivation_index) : derivationPath(wallet.derivation_index);
   const copy = (text, label) => navigator.clipboard.writeText(text).then(() => toast.success(`${label} copiado(a)`));
 
   return (
@@ -17,7 +18,7 @@ export const WalletPhraseModal = ({ wallet, open, onOpenChange }) => {
         <DialogHeader>
           <DialogTitle>{wallet.label}</DialogTitle>
           <DialogDescription>
-            {wallet.source === "seed_import" ? `Conta derivada no caminho ${derivationPath(wallet.derivation_index)}` : "Carteira adicionada manualmente"}
+            {wallet.source === "seed_import" ? `Conta derivada no caminho ${path}` : "Carteira adicionada manualmente"}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
