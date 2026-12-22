@@ -94,3 +94,8 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - Derivação client-side (mnemonic.js) validada com vetor "abandon…about": TRON TUEZSd…WYdH, BTC legacy 1LqBGS…eabA, BTC segwit bc1qcr8te4…fyu (corretos). Backend: TRX/USDT/USDC (Alchemy) e BTC (blockstream/mempool) testados com saldos reais.
 - Corrigido: validação de checksum bech32 em endereços bc1… (antes aceitava endereço inválido). Testes antigos atualizados (23 redes, limite 8000).
 - Ambiente: .env recriados; secrets ALCHEMY_API_KEY, APP_LOGIN_USER, APP_LOGIN_PASSWORD precisam existir (login do app exige).
+
+### 2026-12-22 — Otimização de velocidade (TRON/BTC) + achado crítico
+- Corrigido: cada carteira TRON/Bitcoin com saldo fazia 1 chamada extra à Alchemy só para pegar a cotação (TRX/BTC) — agora a cotação é buscada 1x por lote e reaproveitada.
+- Bitcoin: timeout por provedor reduzido de 15s para 8s e os endereços agora alternam entre blockstream.info e mempool.space (metade em cada), em vez de martelar sempre o mesmo primeiro — dobra o paralelismo seguro (concurrency 2→4) sem sobrecarregar um único provedor gratuito.
+- ACHADO CRÍTICO (não é bug de código): durante a investigação, a chave da Alchemy do usuário passou a responder 403 "The team owning this app is inactive" em TODAS as redes (EVM, Solana, TRON) — a conta/app da Alchemy está inativa/suspensa, provavelmente por limite de uso ultrapassado durante a importação grande de 3682 endereços. Isso explica a queda de velocidade relatada. Usuário avisado para checar o dashboard da Alchemy (billing/limite) e, se preciso, gerar uma chave nova.
