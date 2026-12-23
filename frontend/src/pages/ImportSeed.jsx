@@ -223,7 +223,7 @@ export default function ImportSeed() {
         <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/15 text-primary"><KeyRound className="h-5 w-5" /></span>
         <div>
           <h1 className="text-xl font-semibold">Importar por frase de recuperação</h1>
-          <p className="text-xs text-muted-foreground">Gera contas EVM (Ethereum, Base, Arbitrum, Optimism, Polygon, BNB, Avalanche, zkSync, Linea, Scroll, Berachain, Monad, Unichain, World Chain, HyperEVM, Celo, Gnosis, Soneium, Ink, Zora), Solana, TRON e Bitcoin (nativo e segwit) a partir de frases de 12 palavras.</p>
+          <p className="text-xs text-muted-foreground">Gera contas EVM (Ethereum, BNB Smart Chain, Polygon, Base, Arbitrum, Optimism, Avalanche), Solana, TRON e Bitcoin (nativo e segwit) a partir de frases de 12 palavras.</p>
         </div>
       </div>
 

@@ -40,8 +40,8 @@ def test_networks(s):
     r = s.get(f"{API}/networks", timeout=T)
     assert r.status_code == 200
     d = r.json()
-    assert len(d) == 23
-    assert sum(1 for n in d if n["type"] == "evm") == 20
+    assert len(d) == 10
+    assert sum(1 for n in d if n["type"] == "evm") == 7
     assert any(n["id"] == "solana-mainnet" and n["type"] == "solana" for n in d)
 
 

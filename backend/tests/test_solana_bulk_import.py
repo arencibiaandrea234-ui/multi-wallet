@@ -53,7 +53,7 @@ def test_mixed_import(s):
     assert EVM in ws and SOL in ws
     CREATED.extend([ws[EVM]["id"], ws[SOL]["id"]])
     e, so = ws[EVM], ws[SOL]
-    assert e["chain_type"] == "evm" and len(e["networks"]) == 20
+    assert e["chain_type"] == "evm" and len(e["networks"]) == 7
     assert so["chain_type"] == "solana" and so["networks"] == ["solana-mainnet"]
     assert so["label"] == "TEST_SOL" and so["source"] == "seed_import"
     assert so["balance_checked_at"] and so["balance_error"] is None
