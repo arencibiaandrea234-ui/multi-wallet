@@ -231,9 +231,9 @@ async def fetch_assets_bulk(items: list[dict], on_chunk=None, concurrency: int =
     chunks = _chunk_by_network_budget(items)
 
     async def run(chunk):
-        if pause_event is not None:
-            await pause_event.wait()
         async with sem:
+            if pause_event is not None:
+                await pause_event.wait()
             try:
                 data = await _request(
                     "POST",
@@ -387,10 +387,16 @@ def _tron_trigger_param(address: str) -> str:
 async def fetch_tron_balance(address: str, trx_price: Decimal | None = None) -> dict:
     base_url = f"https://tron-mainnet.g.alchemy.com/v2/{_key()}"
     async with httpx.AsyncClient(timeout=20) as client:
-        acc_resp = await client.post(f"{base_url}/wallet/getaccount", json={"address": address, "visible": True})
+        try:
+            acc_resp = await client.post(f"{base_url}/wallet/getaccount", json={"address": address, "visible": True})
+        except httpx.RequestError:
+            raise AlchemyError("Não foi possível consultar o saldo de TRON agora.", 502)
         if acc_resp.status_code in (401, 403):
             raise AlchemyError("A chave da Alchemy foi recusada para TRON.", 502)
-        acc = acc_resp.json() if acc_resp.status_code < 400 else {}
+        try:
+            acc = acc_resp.json() if acc_resp.status_code < 400 else {}
+        except ValueError:
+            acc = {}
         trx_raw = int(acc.get("balance") or 0)
         if trx_price is None:
             prices = await _fetch_prices_by_symbol(["TRX"])
@@ -433,13 +439,15 @@ async def fetch_tron_balances_bulk(addresses: list[str], on_result, concurrency:
     sem = asyncio.Semaphore(concurrency)
 
     async def run(addr):
-        if pause_event is not None:
-            await pause_event.wait()
         async with sem:
+            if pause_event is not None:
+                await pause_event.wait()
             try:
                 res = await fetch_tron_balance(addr, trx_price=trx_price)
             except AlchemyError as e:
                 res = {"error": e.message}
+            except Exception:
+                res = {"error": "Falha inesperada ao consultar TRON."}
             await on_result(addr, res)
 
     await asyncio.gather(*(run(a) for a in addresses))
@@ -447,6 +455,25 @@ async def fetch_tron_balances_bulk(addresses: list[str], on_result, concurrency:
 
 # No key needed: free public Bitcoin indexers, used because Alchemy's UTXO API needs a paid plan.
 BTC_PUBLIC_APIS = ["https://blockstream.info/api", "https://mempool.space/api"]
+BTC_BATCH_SIZE = 80
+
+
+async def _fetch_btc_balances_batch(addresses: list[str]) -> dict[str, int] | None:
+    # One request covers up to BTC_BATCH_SIZE addresses instead of one request per address.
+    url = "https://blockchain.info/balance?active=" + "|".join(addresses) + "&cors=true"
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.get(url)
+        if r.status_code != 200:
+            return None
+        data = r.json()
+    except (httpx.RequestError, ValueError):
+        return None
+    out = {}
+    for addr in addresses:
+        entry = data.get(addr)
+        out[addr] = int(entry["final_balance"]) if entry and entry.get("final_balance") is not None else 0
+    return out
 
 
 async def fetch_bitcoin_balance(address: str, btc_price: Decimal | None = None, providers: list[str] | None = None) -> dict:
@@ -459,7 +486,7 @@ async def fetch_bitcoin_balance(address: str, btc_price: Decimal | None = None, 
                     if r.status_code == 200:
                         data = r.json()
                         break
-                except httpx.RequestError:
+                except (httpx.RequestError, ValueError):
                     continue
             if data is not None:
                 break
@@ -486,22 +513,54 @@ async def fetch_bitcoin_balance(address: str, btc_price: Decimal | None = None, 
     return {"tokens": tokens, "partial_errors": [], "error": None}
 
 
+def _btc_token_from_raw(raw: int, btc_price: Decimal | None) -> dict:
+    amount = Decimal(raw).scaleb(-8)
+    return {
+        "network": "bitcoin-mainnet", "native": True, "contract": None, "symbol": "BTC", "name": "BTC",
+        "logo": None, "decimals": 8, "raw_balance": str(raw), "amount": _fmt(amount),
+        "price_usd": float(btc_price) if btc_price is not None else None,
+        "value_usd": float(amount * btc_price) if btc_price is not None else None,
+    }
+
+
 async def fetch_bitcoin_balances_bulk(addresses: list[str], on_result, concurrency: int = 3, pause_event: asyncio.Event | None = None) -> None:
-    # Free public indexers, no API key: split load across both providers to avoid tripping one's rate limit.
+    # First try batching through blockchain.info (1 call covers up to BTC_BATCH_SIZE addresses).
+    # Addresses it couldn't resolve fall back to the per-address esplora lookup (blockstream/mempool, with retry).
     prices = await _fetch_prices_by_symbol(["BTC"])
     btc_price = prices.get("BTC")
+    batches = [addresses[i:i + BTC_BATCH_SIZE] for i in range(0, len(addresses), BTC_BATCH_SIZE)]
+    batch_sem = asyncio.Semaphore(2)
+    fallback: list[str] = []
+
+    async def run_batch(batch):
+        async with batch_sem:
+            if pause_event is not None:
+                await pause_event.wait()
+            result = await _fetch_btc_balances_batch(batch)
+        if result is None:
+            fallback.extend(batch)
+            return
+        for addr in batch:
+            raw = result.get(addr, 0)
+            tokens = [_btc_token_from_raw(raw, btc_price)] if raw > 0 else []
+            await on_result(addr, {"tokens": tokens, "partial_errors": [], "error": None})
+
+    await asyncio.gather(*(run_batch(b) for b in batches))
+
     sem = asyncio.Semaphore(concurrency)
 
-    async def run(addr, idx):
-        if pause_event is not None:
-            await pause_event.wait()
+    async def run_single(addr, idx):
         providers = BTC_PUBLIC_APIS if idx % 2 == 0 else list(reversed(BTC_PUBLIC_APIS))
         async with sem:
+            if pause_event is not None:
+                await pause_event.wait()
             try:
                 res = await fetch_bitcoin_balance(addr, btc_price=btc_price, providers=providers)
             except AlchemyError as e:
                 res = {"error": e.message}
+            except Exception:
+                res = {"error": "Falha inesperada ao consultar Bitcoin."}
             await on_result(addr, res)
             await asyncio.sleep(0.2)
 
-    await asyncio.gather(*(run(a, i) for i, a in enumerate(addresses)))
+    await asyncio.gather(*(run_single(a, i) for i, a in enumerate(fallback)))

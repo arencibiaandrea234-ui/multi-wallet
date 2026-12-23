@@ -87,7 +87,7 @@ function QueueItemRow({ item, index, onRemove, onTogglePause }) {
       {(item.status === "deriving" || item.status === "importing" || item.status === "checking") && (
         <div className="mt-3 space-y-1.5">
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>{isPaused ? "Verificação pausada" : item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
+            <span>{isPaused ? `Pausado · ${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas` : item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
             {item.progress?.with_balance !== undefined && <span>{item.progress.with_balance} com saldo</span>}
           </div>
           <Progress value={pct} />

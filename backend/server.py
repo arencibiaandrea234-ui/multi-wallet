@@ -729,6 +729,8 @@ logger = logging.getLogger(__name__)
 async def start_index_build():
     app.state.index_task = asyncio.create_task(ensure_indexes())  # background: a big index build must not block boot
     await _load_alchemy_override()
+    # jobs left "running" from before a restart have no task behind them anymore
+    await db.import_jobs.update_many({"status": "running"}, {"$set": {"status": "error"}})
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
