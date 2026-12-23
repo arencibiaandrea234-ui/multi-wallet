@@ -451,15 +451,20 @@ BTC_PUBLIC_APIS = ["https://blockstream.info/api", "https://mempool.space/api"]
 
 async def fetch_bitcoin_balance(address: str, btc_price: Decimal | None = None, providers: list[str] | None = None) -> dict:
     data = None
-    async with httpx.AsyncClient(timeout=8) as client:
-        for base_url in providers or BTC_PUBLIC_APIS:
-            try:
-                r = await client.get(f"{base_url}/address/{address}")
-                if r.status_code == 200:
-                    data = r.json()
-                    break
-            except httpx.RequestError:
-                continue
+    async with httpx.AsyncClient(timeout=10) as client:
+        for attempt in range(2):
+            for base_url in providers or BTC_PUBLIC_APIS:
+                try:
+                    r = await client.get(f"{base_url}/address/{address}")
+                    if r.status_code == 200:
+                        data = r.json()
+                        break
+                except httpx.RequestError:
+                    continue
+            if data is not None:
+                break
+            if attempt == 0:
+                await asyncio.sleep(1.5 + random.random())
     if data is None:
         raise AlchemyError("Não foi possível consultar o saldo de Bitcoin agora (serviço público indisponível).", 502)
     stats = data.get("chain_stats", {})
@@ -481,7 +486,7 @@ async def fetch_bitcoin_balance(address: str, btc_price: Decimal | None = None, 
     return {"tokens": tokens, "partial_errors": [], "error": None}
 
 
-async def fetch_bitcoin_balances_bulk(addresses: list[str], on_result, concurrency: int = 4, pause_event: asyncio.Event | None = None) -> None:
+async def fetch_bitcoin_balances_bulk(addresses: list[str], on_result, concurrency: int = 3, pause_event: asyncio.Event | None = None) -> None:
     # Free public indexers, no API key: split load across both providers to avoid tripping one's rate limit.
     prices = await _fetch_prices_by_symbol(["BTC"])
     btc_price = prices.get("BTC")
