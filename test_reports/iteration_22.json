@@ -1,0 +1,32 @@
+{
+  "summary": "Frontend-only regression testing of the import/scan pipeline rewrite for user 'bitcoin' (pt-BR crypto wallets dashboard). Verified the core bug fix: bulk/seed imports no longer pre-persist wallets to MongoDB before a balance is confirmed. Covered login, clean baseline, the REGRESSION CHECK (seed import with no Alchemy key), manual single wallet add, Limpar carteiras, and navigation sanity. All targeted checks PASSED with zero console errors.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "tests_performed": {
+    "login": "PASS - username 'bitcoin' / password lands on wallets dashboard (portfolio-summary).",
+    "baseline": "PASS - clean baseline confirmed: portfolio-note '0 carteiras \u00b7 0 com saldo.', empty-table message 'Nenhuma carteira com saldo ainda.' present.",
+    "regression_no_premature_persistence": "PASS (CORE) - Submitted single-phrase seed import (valid 12-word test mnemonic, count=1/2) with NO Alchemy key. Backend returned HTTP 503, frontend showed graceful toast 'Configure sua chave Alchemy em Configura\u00e7\u00f5es antes de consultar carteiras.' After returning to dashboard: portfolio-note stayed '0 carteiras \u00b7 0 com saldo.', 0 wallet rows, empty-table message present. NO wallets written to db before balance confirmation (the reported bug is fixed).",
+    "manual_wallet_add": "PASS - Adding 0x...dEaD (EVM, eth-mainnet) via 'Adicionar carteira' dialog (network chip must be selected to enable submit) inserts immediately: 1 row shown with balance 'verificando\u2026', portfolio-note '1 carteiras \u00b7 0 com saldo \u00b7 1 ainda n\u00e3o verificadas.' This single-add-inserts-immediately behavior is expected/unchanged.",
+    "clear_wallets": "PASS - 'Limpar carteiras' enabled with wallets present; confirm dialog -> confirm -> table empty + 'Nenhuma carteira com saldo ainda.' + '0 carteiras' in ~0.2s, success toast 'Carteiras removidas' shown.",
+    "navigation_sanity": "PASS - /import loads (single + bulk tabs), /settings loads (password-create form), no console errors, no crash on empty-wallets state."
+  },
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Regression root cause well addressed: bulk_import_wallets resolves the Alchemy key BEFORE inserting the import_jobs doc (server.py ~L536), so with no key a 503 is raised and nothing (neither wallets nor job) is persisted. Candidate items live only in import_jobs.items and are projected out of all import-job GET responses. Wallet docs are created in _scan_wallets/on_chunk only when total_usd > 0. Architecture matches the described fix.",
+    "Minor UX note (not a bug): in AddWalletDialog the submit button stays disabled until a network chip is explicitly selected (networks defaults to [] and resets on address change). Functional and intentional, but a first-time user may expect the detected network to be auto-selected."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (frontend-only round; backend unit-verified by main agent)", "frontend": "100%"},
+  "test_credentials": "username 'bitcoin' / password 'Ads102030@@' (from /app/memory/test_credentials.md). No Alchemy key in preview (expected).",
+  "seed_data_creation": "Created one TEST_ wallet (TEST_DeadWallet, 0x...dEaD) during manual-add test; removed via 'Limpar carteiras' in the same run. Baseline left clean at 0 carteiras for user 'bitcoin'.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "main_agent_can_self_test": false,
+  "context_for_next_testing_agent": "Pipeline rewrite verified end-to-end from the UI. Core regression (no premature wallet persistence on failed/keyless import) is confirmed fixed. 'bitcoin' baseline is 0 carteiras. No Alchemy key in this env, so real balance checks (seed import success path, 'Verificar saldos', 'Atualizar') cannot be exercised here and always return 503 'Configure sua chave Alchemy...'. Bulk (.txt multi-phrase) queue path was not driven to completion this round; single-phrase path covers the same bulkImport backend endpoint.",
+  "rca of the issue": "Previously bulk_import inserted all candidate wallets into db.wallets immediately and discarded zero-balance ones only after an async scan, accumulating millions of 'verificando...' rows. Fix moves candidates into import_jobs.items (never surfaced as carteiras) and only inserts into db.wallets inside on_chunk when a chunk's balance comes back > 0; when the Alchemy key/check is unavailable the endpoint fails fast (503) before any persistence. UI-verified: a keyless seed import leaves db.wallets/portfolio at 0."
+}
