@@ -1,0 +1,30 @@
+{
+  "summary": "Retested the iteration_13 fixes; all pass. Backend: 6/6 pytest pass. Admin (donas) and bitcoin can each create a wallet with the same EVM address (201 for both). A duplicate within the same owner still returns 409. Each account's GET /api/wallets lists only its own copy, and cross-owner GET or DELETE of a wallet returns 404. bulk-import is also checked per owner: admin bulk-importing an address bitcoin already holds gets queued=1 with duplicates=0. In Mongo, db.wallets indexes have no global 'address_key' and only the compound unique 'owner_address_key' (owner_id, address_key). GET /api/settings/status for bitcoin returns password_set:false. Admin GET /api/networks returns 10 networks; bitcoin gets 2 (eth-mainnet, bitcoin-mainnet). Admin GET /api/wallets returns 200. Frontend: login works for both accounts. In AddWalletDialog, bech32 and legacy BTC addresses show the bitcoin-mainnet chip for both accounts. A TRON address shows the tron-mainnet chip for admin; for bitcoin it shows no chips and nothing breaks. The /import subtitle for bitcoin mentions only Ethereum and Bitcoin; admin's shows the full list. No page errors. All test wallets were deleted; the DB has 0 wallets, the same as before the run.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "AddWalletDialog (btc_eth scope)", "issues": [
+        "A TRON or Solana address pasted on the bitcoin account shows an empty 'Redes a consultar' section with no message. Suggest a hint such as 'Este tipo de endereço não está disponível na sua conta.'",
+        "The DialogDescription and address placeholder still say 'Aceita EVM (0x…), Bitcoin, Solana e TRON' on the btc_eth account. Make them depend on the account's scope, as the ImportSeed subtitle now does."
+      ]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iter14_cross_owner_address.py", "/app/test_reports/pytest/iter14.xml"],
+  "action_items": [
+    "Optional (low): make the AddWalletDialog description, placeholder and empty-network message depend on the account's scope for btc_eth.",
+    "Create /app/memory/test_credentials.md. It is missing; the admin login comes from the backend process env (APP_LOGIN_USER=donas)."
+  ],
+  "critical_code_review_comments": [
+    "create_wallet checks for duplicates with find_one before inserting, and nothing catches DuplicateKeyError. Two simultaneous creates of the same address on one account could therefore return a 500 instead of a 409. Catching pymongo DuplicateKeyError and returning 409 is recommended.",
+    "bulk-import fetches the Alchemy key before inserting, so a btc_eth account with no key gets a 503. This is expected for now, but the UI should guide the user to Settings."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter14_cross_owner_address.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "/app/memory/test_credentials.md is MISSING. Used admin donas / Ads102030@@ (from the backend process env APP_LOGIN_USER/APP_LOGIN_PASSWORD) and bitcoin / Ads102030@@.",
+  "seed_data_creation": "None persisted. The test wallets (TEST_iter14, TEST_iter14b) were deleted by id. bitcoin settings password was left unset.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: REACT_APP_BACKEND_URL=... APP_LOGIN_USER=donas APP_LOGIN_PASSWORD='Ads102030@@' BTC_TEST_USER=bitcoin BTC_TEST_PASSWORD='Ads102030@@' pytest tests/test_iter14_cross_owner_address.py -p no:xdist -o addopts=''. The bulk route is POST /api/wallets/bulk-import with {addresses:[{address,label,chain_type,derivation_index}]}. The bitcoin account has no Alchemy key, so bulk-import as bitcoin returns 503. Do not set the bitcoin settings password and do not call DELETE /api/wallets as admin."
+}

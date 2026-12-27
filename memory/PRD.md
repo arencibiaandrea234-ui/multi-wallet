@@ -45,6 +45,22 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - A página inicial (`/`) já refletia isso automaticamente, pois lê direto do banco (contagem de pendentes/com saldo), sem precisar de mudança.
 - Bug corrigido durante o teste: StrictMode duplicava o decremento do contador de vagas ativas, deixando entrar um 11º arquivo; corrigido movendo o decremento para fora do updater do `setQueue`. Revalidado pelo agente de testes: teto de 10 respeitado, contador nunca negativo ou acima de 10.
 
+### 2026-12-27 — Pausa de 15s + fila sobrevive a refresh + botão "Limpar todos"
+- Pausa entre blocos na fila de importação caiu de 45s para 15s.
+- A fila de `/import` agora é salva em `sessionStorage` (`import_queue_v1`): sobrevive a F5 (blocos em andamento retomam o polling do job no backend; blocos concluídos continuam listados); só esvazia quando o usuário usa "Limpar carteiras" na home.
+- Timers da fila (poll, pausa, yield de derivação) passaram a usar um Web Worker (`/app/frontend/src/lib/bgTimer.js`) em vez de `setTimeout`, para não serem throttled quando a aba é minimizada — corrige lentidão relatada pelo usuário.
+- Botão "Limpar todos" adicionado ao lado de "Limpar concluídos" em `/import` (remove tudo da lista da fila; não apaga carteiras já importadas, pede confirmação se houver item ativo).
+
+### 2026-12-27 — Segunda conta isolada "bitcoin" (só Ethereum + Bitcoin, chave Alchemy própria)
+- Pedido do usuário: manter a conta original (acesso completo a todas as redes) e criar uma segunda conta, login `bitcoin`/`Ads102030@@`, que só consulta Ethereum e Bitcoin, com dados e chave Alchemy totalmente separados.
+- Backend: nova coleção `app_users` (bcrypt, seed idempotente — nunca sobrescreve se já existir); sessão (`app_sessions`) agora guarda `user_id`; middleware resolve um `principal` {user_id, network_scope, settings_doc_id} por requisição a partir da fonte de dados (nunca de claim do token). Conta original continua via `APP_LOGIN_USER`/`APP_LOGIN_PASSWORD` (sem mudança de comportamento).
+- Isolamento de dados (Layer 3 — ownership): toda `wallet`/`import_job` agora tem `owner_id`; todas as rotas (list/get/patch/delete/assets/transfers/rescan/clear/bulk-import/portfolio/CSV) filtram por `owner_id` do principal autenticado. Índice único trocado de global (`address_key`) para composto (`owner_id`, `address_key`) — o mesmo endereço pode existir em ambas as contas sem vazar informação entre elas (bug encontrado e corrigido durante o teste).
+- Restrição de rede: `networks_for_scope()` só entrega `eth-mainnet` (não as outras 6 redes EVM) e Bitcoin para a conta `bitcoin`; TRON/Solana são rejeitados mesmo se o cliente tentar forçar (bulk-import e add manual validam no servidor).
+- Chave Alchemy por conta: `alchemy.py` não lê mais variável de ambiente global (`_key()` removida); toda função recebe `api_key` explícito. Conta original continua usando `ALCHEMY_API_KEY`/override já existente; a conta `bitcoin` guarda sua própria chave em `app_settings` (doc `user:<id>`), configurável pelo próprio dono em `/settings` (mesma tela, mesma validação contra a Alchemy antes de salvar — sem passar a chave pelo chat).
+- Frontend: `AuthGate` expõe `networkScope` via `useAuth()`; `/import` só deriva EVM+Bitcoin para a conta `bitcoin` (menos trabalho, sem "inválidos" confusos); subtítulo de `/import` também é sensível ao escopo. `AddWalletDialog` passou a reconhecer endereços Bitcoin e TRON no navegador (antes só EVM/Solana).
+- Testado via testing_agent em 2 rodadas: todas as rotas e a UI passaram (100% backend e frontend na 2ª rodada). Credenciais da conta `bitcoin`: usuário `bitcoin`, senha `Ads102030@@` — sem senha de `/settings` definida e sem chave Alchemy própria ainda (o dono precisa criar as duas coisas na primeira visita a `/settings`, logado como `bitcoin`).
+- Pendências cosméticas (não bloqueiam uso): `AddWalletDialog` não avisa quando um TRON/Solana colado não está disponível para a conta `bitcoin` (fica sem chips, sem mensagem); o texto fixo do diálogo ainda cita todas as redes independente da conta.
+
 ### 2026-12-21 — Fila de importação não some mais ao trocar de página
 - Bug relatado: ao sair de `/import` (ex.: pra ver as carteiras em `/`) e voltar, a lista de arquivos na fila desaparecia, mesmo com os jobs ainda rodando no servidor.
 - Causa: o estado da fila vivia só dentro do componente `ImportSeed`, que é desmontado ao trocar de rota.
