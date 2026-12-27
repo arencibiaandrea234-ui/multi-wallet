@@ -70,6 +70,11 @@ export function ImportQueueProvider({ children }) {
   queueRef.current = queue;
   const runningRef = useRef(false);
   const activeCountRef = useRef(queue.filter((it) => it.status !== "done" && it.status !== "error").length);
+  const cancelledRef = useRef(false);
+  // The provider unmounts the instant AuthGate logs out, but any derive/submit/poll loop already in
+  // flight is a plain async function with no cancellation of its own — without this flag it would keep
+  // running and send its next request (bulkImport, importJobs poll) with whichever account logs in next.
+  useEffect(() => () => { cancelledRef.current = true; releaseTabAlive(); }, []);
   useEffect(() => {
     const t = setTimeout(() => saveQueue(queue), 800);
     return () => clearTimeout(t);
@@ -82,6 +87,7 @@ export function ImportQueueProvider({ children }) {
     pollerRef.current = true;
     try {
       while (true) {
+        if (cancelledRef.current) break;
         const checking = queueRef.current.filter((it) => it.status === "checking" && it.progress?.id);
         if (checking.length === 0) break;
         const byId = {};
@@ -166,8 +172,10 @@ export function ImportQueueProvider({ children }) {
     const entries = [];
     const CHUNK = 120;
     for (let i = 0; i < toProcess.length; i += CHUNK) {
+      if (cancelledRef.current) return;
       const chunk = toProcess.slice(i, i + CHUNK);
       const results = await deriveBatch(chunk.map((c) => c.phrase), allowedTypes);
+      if (cancelledRef.current) return;
       results.forEach((list, k) => {
         for (const e of list) entries.push({ ...e, phrase: chunk[k].phrase, lineNumber: chunk[k].lineNumber });
       });
@@ -175,6 +183,7 @@ export function ImportQueueProvider({ children }) {
       updateQueueItem(item.id, { progress: { label: `Derivando ${done} de ${toProcess.length}…`, pct: (done / toProcess.length) * 100 } });
       await yieldToEventLoop();
     }
+    if (cancelledRef.current) return;
     updateQueueItem(item.id, { status: "importing", text: "", progress: { label: `Enviando ${entries.length} carteiras…`, pct: 100 } });
     let job_id, queued, duplicates, invalidCount;
     try {
@@ -187,9 +196,10 @@ export function ImportQueueProvider({ children }) {
         }))
       ));
     } catch (err) {
-      updateQueueItem(item.id, { status: "error", error: errMsg(err) });
+      if (!cancelledRef.current) updateQueueItem(item.id, { status: "error", error: errMsg(err) });
       return;
     }
+    if (cancelledRef.current) return; // account switched mid-submit: don't leak phrases/state into the next account
     saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: en.phrase })));
     const totalInvalid = invalidCount + invalid;
     const totalDup = duplicates + dup;
@@ -207,6 +217,7 @@ export function ImportQueueProvider({ children }) {
     runningRef.current = true;
     try {
       while (true) {
+        if (cancelledRef.current) break;
         const next = queueRef.current.find((it) => it.status === "queued");
         if (!next) break;
         await processQueueItem(next); // only derives + submits; balance-checking for this file keeps running in the background

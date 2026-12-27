@@ -1,0 +1,43 @@
+{
+  "summary": "Frontend-only test of how sessions are kept apart when two tabs or two accounts are used in the same browser. I used one Playwright browser context with two pages, which is the same setup as the original bug. All 5 requested scenarios PASS. I also found one race condition: if you log out while an import is still deriving addresses, then log in as a different account, the old account's import is sent under the new account's token.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Same-tab account switch while an import is still deriving or uploading",
+        "issue": "Reproduced. As testfull, paste 1500 phrases into the bulk import and submit. Log out about 300 ms later and log straight in as bitcoin. About 25 s later, ImportQueueProvider's processQueueItem (still running after the component unmounted) sent POST /api/wallets/bulk-import with testfull's derived addresses and BITCOIN's Bearer token (token suffix in the request matched the bitcoin session). The addresses were also derived using testfull's allowedTypes (full scope). Nothing was saved here only because the preview has no Alchemy key (503). On the user's VPS, the first account's wallets would be written into the second account, and saveAddressPhrases would store its seed phrases in the second account's sessionStorage. The poller loop (startPoller) has the same issue: it keeps polling /import-jobs after unmount using whatever token is current. Calling wipeLocalSession only clears storage. It does not stop async loops that are already running.",
+        "affected_selectors": ["import-bulk-submit-button", "app-logout-button"]
+      }
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [
+    "In ImportQueueProvider, add a cancelledRef/epoch that is set in an unmount cleanup effect. Check it after every await in processQueueItem, runQueue and startPoller, and bail out before api.bulkImport, saveAddressPhrases and toasts. Another option is to capture the token when the item starts and send it explicitly with bulkImport/importJobs, aborting if getAppToken() no longer matches.",
+    "Optional: mount <ImportQueueProvider key={username}> so a new login always gets a fresh provider.",
+    "Optional: call releaseTabAlive() in an unmount cleanup in ImportQueueProvider. Right now the Web Lock is only released when activeQueueCount reaches 0, so after a logout during an import the lock may never be released.",
+    "Minor: GET /api/auth/me is called 3 times after each login. It is redundant but harmless."
+  ],
+  "critical_code_review_comments": [
+    "api.js: the token is now in sessionStorage and nothing writes appToken to localStorage (confirmed: localStorage.appToken is null). Each tab has its own session.",
+    "AuthGate.wipeLocalSession clears the token, the import queue, the seed map, the settings token and qc.clear(). This works for state that is at rest but not for async work that is still running (see the integration issue).",
+    "Note: because the token is in sessionStorage, a link opened in a new tab (or after the tab is closed) asks for login again. A tab duplicated in Chrome copies sessionStorage, so it starts as the same account. This is expected but worth mentioning to the user."
+  ],
+  "passed_tests": [
+    "Two tabs in the same context: tab 1 logged in as testfull, tab 2 logged in as bitcoin. After reloading tab 1, it is still logged in and /auth/me returns testfull/full",
+    "Network scope in testfull, EVM address: eth, base, arb, opt, polygon, bnb, avax; Solana address: solana-mainnet",
+    "Network scope in bitcoin, EVM address: eth-mainnet only; Solana address: no chips",
+    "Logging out of tab 1 does not affect tab 2: after reload, bitcoin is still logged in with the btc_eth scope",
+    "Same-tab switch with a finished or errored queue item: bitcoin's queue item (error: 'Configure sua chave Alchemy...') is gone after logout; testfull sees no import-queue, no import-running-indicator, no toasts, and the seedAddressMap is empty",
+    "No unexpected console errors. The only ones were an expected 503 (no Alchemy key) and a 401 from the race test"
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100% of requested scenarios (5/5); 1 extra race-condition bug found"},
+  "seed_data_creation": "None. The bulk-import calls returned 503 (no Alchemy key), so no wallets were saved.",
+  "test_credentials": "testfull/Testpass123! (temporary, full scope) and bitcoin/Ads102030@@ (btc_eth scope), from the review request and /app/memory/test_credentials.md",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "For the race test, generate valid mnemonics with: node -e using ethers Mnemonic.fromEntropy(crypto.randomBytes(16)) in /app/frontend, writing to /tmp/phrases.txt (1500 lines). Paste them into import-bulk-phrases-input, submit, click app-logout-button after 300 ms, log in as the other account, wait 25 s, then check the Authorization header on the POST /api/wallets/bulk-import request. Two tabs = page.context.new_page().",
+  "rca of the issue": "ImportQueueProvider unmounts when AuthGate switches to 'out', but processQueueItem/runQueue/startPoller are plain async closures with no cancellation. The axios interceptor reads getAppToken() each time a request is made, so any request that runs after the next login carries the new account's token."
+}
