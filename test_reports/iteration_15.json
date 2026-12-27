@@ -1,0 +1,37 @@
+{
+  "summary": "Tested the change that removes the pause between queued import files (importQueueStore.js) on /import using the admin account (donas). PASS: with 3 pasted items, item 2 started deriving about 0.2s after item 1 reached 'Verificando saldos…'. All 3 items were in 'checking' at the same time (t=1.61s). Each item then reached 'Concluído' on its own, and the 'Pausando Ns…' message never appeared. Reload test (item A was 'checking' with 0/60 checked, item B was 'importing' because its POST was held with page.route, item C was 'queued'): after F5, A kept polling (0→55→60 verificadas, then Concluído) and B and C started at once with no pause. All 3 were Concluído about 3.4s after the reload. Regressions passed: 'Limpar concluídos', 'Limpar todos' (with confirm dialog), the single-phrase tab (count=1), and the new helper text. A .txt file with no valid phrase shows the 'Erro' row and the page stays responsive. No console errors. Backend: test_bulk_import.py passed 9/9. Full suite run one test at a time (-n 0): 65 passed, 2 failed, 25 skipped, with test_app_auth.py excluded. None of the failures come from this change (no backend files changed), see minor issues.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "tests/test_app_auth.py (test harness)", "issue": "conftest.py autouse fixture patches requests.Session.request to inject the admin Bearer token. Because of that, the 'no token -> 401' tests send a token and get 200 or 422. This is a problem in the tests, not in the app: curl without a token returns 401 on /api/wallets and /api/portfolio."},
+      {"endpoint": "tests/test_multi_account.py::test_btc_login_and_wrong_password", "issue": "The test gets 422 under the patched session, but curl POST /api/auth/login with bitcoin / Ads102030@@ returns 200 with a token. This is a test harness artifact."},
+      {"endpoint": "tests/test_solana_bulk_import.py::test_mixed_import", "issue": "The test expects queued == 2 but gets 1. Its fixed EVM address (vitalik 0xd8dA…6045) probably already exists in the admin account's real wallets, so it counts as a duplicate. The test data needs a unique address."},
+      {"endpoint": "pytest -n 2 (default)", "issue": "With 2 parallel workers, test_balance_filter and test_export_csv fail or error because both workers write to the same admin account at once. Run one at a time (-n 0) they pass."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Reload while an item is 'importing'", "issue": "On reload, loadQueue() resets 'importing' items to 'queued', so the file is derived and POSTed a second time. The row then shows '0 importadas, 5 duplicadas'. Nothing is lost because the server removes duplicates and the first job still finishes on the server, but the result text is misleading. This behaviour existed before this change.", "affected_selectors": ["[data-testid='import-queue-item-1-result']"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_bulk_import.py", "/app/test_reports/pytest/pytest_results_iter15.xml"],
+  "action_items": [
+    "Optional: limit how many balance-check jobs can run at once. Now that files are processed back to back, N large files (up to 8000 wallets each) start N server-side _run_scan_job tasks together (asyncio.create_task, no global semaphore). This can hit Alchemy rate or compute-unit limits. Consider a server-side semaphore or a cap on concurrent watchJobs in the frontend.",
+    "Clean up dead code: PAUSE_SECONDS export, the pauseSecondsLeft state and context value, and the 'import-queue-pause' block in ImportSeed.jsx are no longer used.",
+    "Fix the test harness: let test_app_auth's no-token tests skip the conftest token injection, and use a unique address in test_solana_bulk_import."
+  ],
+  "critical_code_review_comments": [
+    "importQueueStore.js: watchJob() is now fire-and-forget. Any rejection is caught inside watchJob, so there are no unhandled promise rejections.",
+    "Several items can now finish at the same time, so several success toasts and refreshData(true) calls can fire together. This is minor.",
+    "runQueue reads queueRef.current, which is set on render. The 'no valid phrases' path returns without an await, but this was checked live and caused no infinite loop: the item went to Erro and the page stayed responsive."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% for test_bulk_import.py (9/9); full suite has failures from the test harness or data only", "frontend": "100%"},
+  "seed_data_creation": "Created 100 admin wallets from random throwaway mnemonics (labels 'Frase 12-27 17:46/17:48 L*' and 'Conta 0 *'). All 100 were deleted by id with DELETE /api/wallets/{id} (100x 204). The admin account is back to its 7 pre-existing wallets.",
+  "test_credentials": "Admin: APP_LOGIN_USER=donas / APP_LOGIN_PASSWORD from the backend process env. Secondary: bitcoin / Ads102030@@.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "To keep an item 'queued' at reload time, hold the 2nd bulk-import POST with page.route; with no pause, items otherwise never stay queued. sessionStorage key: import_queue_v1. 'Limpar carteiras' on the home page calls DELETE /api/wallets and wipes everything; it was NOT clicked (admin has real wallets) and needs a manual check. Run pytest with -n 0 to avoid races on the shared admin account."
+}
