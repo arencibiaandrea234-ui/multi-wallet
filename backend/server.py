@@ -444,36 +444,40 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
             "balance_error": None,
             "created_at": now_iso,
         })
-    existing_keys = set()
+    existing_keys, pending = set(), []
     if to_insert:
-        cursor = db.wallets.find({"owner_id": owner_id, "address_key": {"$in": [d["address_key"] for d in to_insert]}}, {"address_key": 1})
-        existing_keys = {d["address_key"] async for d in cursor}
+        cursor = db.wallets.find({"owner_id": owner_id, "address_key": {"$in": [d["address_key"] for d in to_insert]}}, {"_id": 0})
+        async for d in cursor:
+            existing_keys.add(d["address_key"])
+            if d.get("balance_checked_at") is None:
+                pending.append(d)  # imported before but never checked (e.g. interrupted job): scan it now
     fresh = [d for d in to_insert if d["address_key"] not in existing_keys]
-    duplicates += len(to_insert) - len(fresh)
+    duplicates += len(to_insert) - len(fresh) - len(pending)
     if not fresh and not to_insert:
         raise HTTPException(422, "Nenhum endereço válido para importar.")
-    api_key = await _resolve_alchemy_key(principal) if fresh else None
+    to_scan = fresh + pending
+    api_key = await _resolve_alchemy_key(principal) if to_scan else None
     if fresh:
         await db.wallets.insert_many([dict(d) for d in fresh])
     job_id = str(uuid.uuid4())
     await db.import_jobs.insert_one({
         "id": job_id,
         "owner_id": owner_id,
-        "total": len(fresh),
+        "total": len(to_scan),
         "processed": 0,
         "with_balance": 0,
         "duplicates": duplicates,
         "invalid": invalid,
-        "status": "running" if fresh else "done",
-        "waiting": bool(fresh),
+        "status": "running" if to_scan else "done",
+        "waiting": bool(to_scan),
         "paused": False,
         "created_at": now_iso,
     })
-    if fresh:
-        for d in fresh:
+    if to_scan:
+        for d in to_scan:
             d.pop("address_key", None)
-        asyncio.create_task(_run_scan_job(job_id, fresh, api_key, owner_id))
-    return {"job_id": job_id, "queued": len(fresh), "duplicates": duplicates, "invalid": invalid}
+        asyncio.create_task(_run_scan_job(job_id, to_scan, api_key, owner_id))
+    return {"job_id": job_id, "queued": len(to_scan), "duplicates": duplicates, "invalid": invalid}
 
 
 @api_router.get("/import-jobs/{job_id}")
