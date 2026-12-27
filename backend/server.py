@@ -42,12 +42,14 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("created_at", ASCENDING)], name="created_at"),
         IndexModel([("address_key", ASCENDING)], name="address_key", unique=True),
         IndexModel([("balance_usd", DESCENDING), ("id", ASCENDING)], name="balance_desc_id"),
+        IndexModel([("owner_id", ASCENDING), ("balance_usd", DESCENDING), ("id", ASCENDING)], name="owner_balance_desc_id"),
     ],
     "asset_cache": [
         IndexModel([("wallet_id", ASCENDING)], name="wallet_id", unique=True),
     ],
     "import_jobs": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("owner_id", ASCENDING)], name="owner_id"),
     ],
     "status_checks": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
@@ -55,6 +57,10 @@ INDEXES: dict[str, list[IndexModel]] = {
     ],
     "app_settings": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
+    ],
+    "app_users": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("username", ASCENDING)], name="username", unique=True),
     ],
 }
 
@@ -125,6 +131,63 @@ MAX_BULK_IMPORT = 8000
 SETTINGS_ID = "app_settings"
 SETTINGS_SESSION_TTL_MINUTES = 120
 
+# Scopes: "full" consults every chain this app supports (the original account).
+# "btc_eth" is a second, isolated account that only consults Ethereum (not the other 6 EVM
+# networks) and Bitcoin, with its own data and its own Alchemy key.
+SCOPE_FULL = "full"
+SCOPE_BTC_ETH = "btc_eth"
+ALLOWED_CHAIN_TYPES = {SCOPE_FULL: {"evm", "solana", "tron", "bitcoin"}, SCOPE_BTC_ETH: {"evm", "bitcoin"}}
+SECONDARY_USERS_SEED = [
+    {"username": "bitcoin", "password": "Ads102030@@", "network_scope": SCOPE_BTC_ETH},
+]
+
+
+def networks_for_scope(chain_type: str, scope: str) -> List[str]:
+    if scope == SCOPE_BTC_ETH and chain_type == "evm":
+        return ["eth-mainnet"]
+    return NETWORKS_BY_CHAIN_TYPE[chain_type]
+
+
+async def _seed_secondary_users() -> None:
+    for u in SECONDARY_USERS_SEED:
+        if await db.app_users.find_one({"username": u["username"]}, {"_id": 1}):
+            continue  # never overwrite: the owner may have changed the password since
+        await db.app_users.insert_one({
+            "id": str(uuid.uuid4()),
+            "username": u["username"],
+            "password_hash": bcrypt.hashpw(u["password"].encode(), bcrypt.gensalt()).decode(),
+            "network_scope": u["network_scope"],
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+
+async def _resolve_principal(token: Optional[str]) -> Optional[dict]:
+    if not token:
+        return None
+    sess = await db.app_sessions.find_one({"token": token}, {"_id": 0})
+    if not sess or datetime.now(timezone.utc) >= datetime.fromisoformat(sess["expires_at"]):
+        return None
+    user_id = sess.get("user_id", "admin")
+    if user_id == "admin":
+        return {"user_id": "admin", "username": "admin", "network_scope": SCOPE_FULL, "settings_doc_id": SETTINGS_ID}
+    u = await db.app_users.find_one({"id": user_id}, {"_id": 0})
+    if not u:
+        return None
+    return {"user_id": u["id"], "username": u["username"], "network_scope": u["network_scope"], "settings_doc_id": u["username"]}
+
+
+async def _resolve_alchemy_key(principal: dict) -> str:
+    if principal["user_id"] == "admin":
+        key = os.environ.get("ALCHEMY_API_KEY")
+        if not key:
+            raise HTTPException(503, "Chave Alchemy não configurada.")
+        return key
+    doc = await db.app_settings.find_one({"id": principal["settings_doc_id"]}, {"_id": 0, "alchemy_api_key": 1})
+    key = doc.get("alchemy_api_key") if doc else None
+    if not key:
+        raise HTTPException(503, "Configure sua chave Alchemy em Configurações antes de consultar carteiras.")
+    return key
+
 
 class SettingsPasswordCreate(BaseModel):
     password: str = Field(min_length=4, max_length=100)
@@ -143,13 +206,13 @@ class AlchemyKeyIn(BaseModel):
     api_key: str = Field(min_length=10, max_length=200)
 
 
-async def _get_settings_doc() -> dict:
-    doc = await db.app_settings.find_one({"id": SETTINGS_ID}, {"_id": 0})
-    return doc or {"id": SETTINGS_ID, "password_hash": None, "session_token": None, "session_expires_at": None, "alchemy_api_key": None}
+async def _get_settings_doc(doc_id: str) -> dict:
+    doc = await db.app_settings.find_one({"id": doc_id}, {"_id": 0})
+    return doc or {"id": doc_id, "password_hash": None, "session_token": None, "session_expires_at": None, "alchemy_api_key": None}
 
 
-async def _require_settings_session(x_settings_token: Optional[str]) -> None:
-    doc = await _get_settings_doc()
+async def _require_settings_session(doc_id: str, x_settings_token: Optional[str]) -> None:
+    doc = await _get_settings_doc(doc_id)
     if not doc.get("password_hash"):
         raise HTTPException(401, "Defina uma senha de configurações primeiro.")
     if not x_settings_token or x_settings_token != doc.get("session_token"):
@@ -187,23 +250,26 @@ class BulkImportIn(BaseModel):
     addresses: List[BulkWalletItem] = Field(min_length=1, max_length=MAX_BULK_IMPORT)
 
 
-def _validate_networks(chain_type: str, networks: List[str]) -> List[str]:
+def _validate_networks(chain_type: str, networks: List[str], scope: str) -> List[str]:
     nets = list(dict.fromkeys(networks))
+    allowed = set(networks_for_scope(chain_type, scope))
     for n in nets:
         info = alchemy.NETWORKS.get(n)
         if not info or info["type"] != chain_type:
             raise HTTPException(422, f"Rede '{n}' não é compatível com este endereço.")
+        if n not in allowed:
+            raise HTTPException(403, f"Rede '{n}' não está disponível para esta conta.")
     return nets
 
 
-async def _get_wallet(wallet_id: str) -> dict:
-    w = await db.wallets.find_one({"id": wallet_id}, {"_id": 0, "address_key": 0})
+async def _get_wallet(wallet_id: str, owner_id: str) -> dict:
+    w = await db.wallets.find_one({"id": wallet_id, "owner_id": owner_id}, {"_id": 0, "address_key": 0})
     if not w:
         raise HTTPException(404, "Carteira não encontrada.")
     return w
 
 
-async def _assets_for(wallet: dict, refresh: bool = False) -> dict:
+async def _assets_for(wallet: dict, api_key: str, refresh: bool = False) -> dict:
     now = datetime.now(timezone.utc)
     if not refresh:
         c = await db.asset_cache.find_one({"wallet_id": wallet["id"]}, {"_id": 0})
@@ -212,11 +278,11 @@ async def _assets_for(wallet: dict, refresh: bool = False) -> dict:
             if age < CACHE_TTL_SECONDS:
                 return {**c["payload"], "fetched_at": c["fetched_at"], "cached": True}
     if wallet["chain_type"] == "tron":
-        payload = await alchemy.fetch_tron_balance(wallet["address"])
+        payload = await alchemy.fetch_tron_balance(wallet["address"], api_key)
     elif wallet["chain_type"] == "bitcoin":
-        payload = await alchemy.fetch_bitcoin_balance(wallet["address"])
+        payload = await alchemy.fetch_bitcoin_balance(wallet["address"], api_key)
     else:
-        payload = await alchemy.fetch_assets(wallet["address"], wallet["networks"])
+        payload = await alchemy.fetch_assets(wallet["address"], wallet["networks"], api_key)
     payload["total_usd"] = round(sum(t["value_usd"] or 0 for t in payload["tokens"]), 2)
     payload["unpriced_count"] = sum(1 for t in payload["tokens"] if t["value_usd"] is None)
     fetched_at = now.isoformat()
@@ -235,7 +301,7 @@ async def _assets_for(wallet: dict, refresh: bool = False) -> dict:
 _job_pause_events: dict[str, asyncio.Event] = {}
 
 
-async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
+async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str) -> None:
     by_addr = {w["address"]: w for w in wallets}
     evm_sol_items = [{"address": w["address"], "networks": w["networks"]} for w in wallets if w["chain_type"] in ("evm", "solana")]
     tron_addrs = [w["address"] for w in wallets if w["chain_type"] == "tron"]
@@ -275,11 +341,11 @@ async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
 
     tasks = []
     if evm_sol_items:
-        tasks.append(alchemy.fetch_assets_bulk(evm_sol_items, on_chunk=on_chunk, pause_event=pause_event))
+        tasks.append(alchemy.fetch_assets_bulk(evm_sol_items, api_key, on_chunk=on_chunk, pause_event=pause_event))
     if tron_addrs:
-        tasks.append(alchemy.fetch_tron_balances_bulk(tron_addrs, on_single, pause_event=pause_event))
+        tasks.append(alchemy.fetch_tron_balances_bulk(tron_addrs, api_key, on_single, pause_event=pause_event))
     if btc_addrs:
-        tasks.append(alchemy.fetch_bitcoin_balances_bulk(btc_addrs, on_single, pause_event=pause_event))
+        tasks.append(alchemy.fetch_bitcoin_balances_bulk(btc_addrs, api_key, on_single, pause_event=pause_event))
     try:
         if tasks:
             await asyncio.gather(*tasks)
@@ -292,13 +358,16 @@ async def _run_scan_job(job_id: str, wallets: List[dict]) -> None:
 
 
 @api_router.get("/networks")
-async def list_networks():
-    return [{"id": k, "name": v["name"], "type": v["type"]} for k, v in alchemy.NETWORKS.items()]
+async def list_networks(request: Request):
+    scope = request.state.principal["network_scope"]
+    allowed_types = ALLOWED_CHAIN_TYPES[scope]
+    allowed_ids = {n for t in allowed_types for n in networks_for_scope(t, scope)}
+    return [{"id": k, "name": v["name"], "type": v["type"]} for k, v in alchemy.NETWORKS.items() if k in allowed_ids]
 
 
 @api_router.get("/wallets")
-async def list_wallets(skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), sort: str = "balance_desc", balance: str = "all"):
-    query = {}
+async def list_wallets(request: Request, skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), sort: str = "balance_desc", balance: str = "all"):
+    query = {"owner_id": request.state.principal["user_id"]}
     if balance == "funded":
         query["balance_usd"] = {"$gt": 0}
     elif balance == "zero":
@@ -310,8 +379,10 @@ async def list_wallets(skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, 
 
 
 @api_router.get("/wallets/export.csv")
-async def export_wallets_csv(balance: str = "funded"):
-    query = {"balance_usd": {"$gt": 0}} if balance == "funded" else {}
+async def export_wallets_csv(request: Request, balance: str = "funded"):
+    query = {"owner_id": request.state.principal["user_id"]}
+    if balance == "funded":
+        query["balance_usd"] = {"$gt": 0}
     items = await db.wallets.find(query, {"_id": 0}).sort([("balance_usd", DESCENDING), ("id", ASCENDING)]).to_list(None)
 
     def safe(v):
@@ -330,13 +401,16 @@ async def export_wallets_csv(balance: str = "funded"):
 
 
 @api_router.post("/wallets/bulk-import", status_code=202)
-async def bulk_import_wallets(body: BulkImportIn):
+async def bulk_import_wallets(body: BulkImportIn, request: Request):
+    principal = request.state.principal
+    owner_id, scope = principal["user_id"], principal["network_scope"]
+    allowed_types = ALLOWED_CHAIN_TYPES[scope]
     seen, to_insert, duplicates, invalid = set(), [], 0, 0
     now_iso = datetime.now(timezone.utc).isoformat()
     for item in body.addresses:
         addr = item.address.strip()
         chain_type = alchemy.detect_chain_type(addr)
-        if chain_type is None or chain_type != item.chain_type:
+        if chain_type is None or chain_type != item.chain_type or chain_type not in allowed_types:
             invalid += 1
             continue
         key = addr.lower() if chain_type == "evm" else addr
@@ -346,11 +420,12 @@ async def bulk_import_wallets(body: BulkImportIn):
         seen.add(key)
         to_insert.append({
             "id": str(uuid.uuid4()),
+            "owner_id": owner_id,
             "label": (item.label or "").strip() or f"Conta {item.derivation_index}",
             "address": addr,
             "address_key": key,
             "chain_type": chain_type,
-            "networks": NETWORKS_BY_CHAIN_TYPE[chain_type],
+            "networks": networks_for_scope(chain_type, scope),
             "source": "seed_import",
             "derivation_index": item.derivation_index,
             "balance_usd": 0.0,
@@ -366,11 +441,13 @@ async def bulk_import_wallets(body: BulkImportIn):
     duplicates += len(to_insert) - len(fresh)
     if not fresh and not to_insert:
         raise HTTPException(422, "Nenhum endereço válido para importar.")
+    api_key = await _resolve_alchemy_key(principal) if fresh else None
     if fresh:
         await db.wallets.insert_many([dict(d) for d in fresh])
     job_id = str(uuid.uuid4())
     await db.import_jobs.insert_one({
         "id": job_id,
+        "owner_id": owner_id,
         "total": len(fresh),
         "processed": 0,
         "with_balance": 0,
@@ -383,22 +460,23 @@ async def bulk_import_wallets(body: BulkImportIn):
     if fresh:
         for d in fresh:
             d.pop("address_key", None)
-        asyncio.create_task(_run_scan_job(job_id, fresh))
+        asyncio.create_task(_run_scan_job(job_id, fresh, api_key))
     return {"job_id": job_id, "queued": len(fresh), "duplicates": duplicates, "invalid": invalid}
 
 
 @api_router.get("/import-jobs/{job_id}")
-async def get_import_job(job_id: str):
-    job = await db.import_jobs.find_one({"id": job_id}, {"_id": 0})
+async def get_import_job(job_id: str, request: Request):
+    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 0})
     if not job:
         raise HTTPException(404, "Importação não encontrada.")
     return job
 
 
 @api_router.post("/import-jobs/{job_id}/pause")
-async def pause_import_job(job_id: str):
+async def pause_import_job(job_id: str, request: Request):
+    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 0})
     event = _job_pause_events.get(job_id)
-    if event is None:
+    if not job or event is None:
         raise HTTPException(404, "Importação não encontrada ou já concluída.")
     event.clear()
     await db.import_jobs.update_one({"id": job_id}, {"$set": {"paused": True}})
@@ -406,9 +484,10 @@ async def pause_import_job(job_id: str):
 
 
 @api_router.post("/import-jobs/{job_id}/resume")
-async def resume_import_job(job_id: str):
+async def resume_import_job(job_id: str, request: Request):
+    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 0})
     event = _job_pause_events.get(job_id)
-    if event is None:
+    if not job or event is None:
         raise HTTPException(404, "Importação não encontrada ou já concluída.")
     event.set()
     await db.import_jobs.update_one({"id": job_id}, {"$set": {"paused": False}})
@@ -416,39 +495,49 @@ async def resume_import_job(job_id: str):
 
 
 @api_router.post("/wallets/rescan", status_code=202)
-async def rescan_wallets():
-    wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).to_list(length=None)
+async def rescan_wallets(request: Request):
+    principal = request.state.principal
+    owner_id = principal["user_id"]
+    wallets = await db.wallets.find({"owner_id": owner_id}, {"_id": 0, "address_key": 0}).to_list(length=None)
     if not wallets:
         raise HTTPException(422, "Nenhuma carteira cadastrada.")
+    api_key = await _resolve_alchemy_key(principal)
     job_id = str(uuid.uuid4())
     await db.import_jobs.insert_one({
-        "id": job_id, "total": len(wallets), "processed": 0, "with_balance": 0,
+        "id": job_id, "owner_id": owner_id, "total": len(wallets), "processed": 0, "with_balance": 0,
         "duplicates": 0, "invalid": 0, "status": "running", "paused": False, "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    asyncio.create_task(_run_scan_job(job_id, wallets))
+    asyncio.create_task(_run_scan_job(job_id, wallets, api_key))
     return {"job_id": job_id, "queued": len(wallets)}
 
 
 @api_router.delete("/wallets", status_code=200)
-async def clear_wallets():
-    res = await db.wallets.delete_many({})
-    await db.asset_cache.delete_many({})
-    await db.import_jobs.delete_many({})
+async def clear_wallets(request: Request):
+    owner_id = request.state.principal["user_id"]
+    wallet_ids = [w["id"] async for w in db.wallets.find({"owner_id": owner_id}, {"id": 1})]
+    res = await db.wallets.delete_many({"owner_id": owner_id})
+    if wallet_ids:
+        await db.asset_cache.delete_many({"wallet_id": {"$in": wallet_ids}})
+    await db.import_jobs.delete_many({"owner_id": owner_id})
     return {"deleted": res.deleted_count}
 
 
 @api_router.post("/wallets", status_code=201)
-async def create_wallet(body: WalletIn):
+async def create_wallet(body: WalletIn, request: Request):
+    principal = request.state.principal
     address = body.address.strip()
     chain_type = alchemy.detect_chain_type(address)
     if not chain_type:
         raise HTTPException(422, "Endereço não reconhecido. Formatos aceitos: EVM (0x…), Solana, TRON (T…) e Bitcoin (1…, 3… ou bc1…).")
-    networks = _validate_networks(chain_type, body.networks)
+    if chain_type not in ALLOWED_CHAIN_TYPES[principal["network_scope"]]:
+        raise HTTPException(403, "Este tipo de carteira não está disponível para esta conta.")
+    networks = _validate_networks(chain_type, body.networks, principal["network_scope"])
     key = address.lower() if chain_type == "evm" else address
     if await db.wallets.find_one({"address_key": key}):
         raise HTTPException(409, "Esta carteira já está cadastrada.")
     doc = {
         "id": str(uuid.uuid4()),
+        "owner_id": principal["user_id"],
         "label": body.label.strip(),
         "address": address,
         "address_key": key,
@@ -470,44 +559,50 @@ async def create_wallet(body: WalletIn):
 
 
 @api_router.patch("/wallets/{wallet_id}")
-async def update_wallet(wallet_id: str, body: WalletUpdate):
-    w = await _get_wallet(wallet_id)
+async def update_wallet(wallet_id: str, body: WalletUpdate, request: Request):
+    principal = request.state.principal
+    w = await _get_wallet(wallet_id, principal["user_id"])
     upd = {}
     if body.label is not None:
         upd["label"] = body.label.strip()
     if body.networks is not None:
-        upd["networks"] = _validate_networks(w["chain_type"], body.networks)
+        upd["networks"] = _validate_networks(w["chain_type"], body.networks, principal["network_scope"])
         await db.asset_cache.delete_one({"wallet_id": wallet_id})
     if upd:
         await db.wallets.update_one({"id": wallet_id}, {"$set": upd})
-    return await _get_wallet(wallet_id)
+    return await _get_wallet(wallet_id, principal["user_id"])
 
 
 @api_router.delete("/wallets/{wallet_id}", status_code=204)
-async def delete_wallet(wallet_id: str):
-    res = await db.wallets.delete_one({"id": wallet_id})
+async def delete_wallet(wallet_id: str, request: Request):
+    owner_id = request.state.principal["user_id"]
+    res = await db.wallets.delete_one({"id": wallet_id, "owner_id": owner_id})
     if not res.deleted_count:
         raise HTTPException(404, "Carteira não encontrada.")
     await db.asset_cache.delete_one({"wallet_id": wallet_id})
 
 
 @api_router.get("/wallets/{wallet_id}")
-async def get_wallet(wallet_id: str):
-    return await _get_wallet(wallet_id)
+async def get_wallet(wallet_id: str, request: Request):
+    return await _get_wallet(wallet_id, request.state.principal["user_id"])
 
 
 @api_router.get("/wallets/{wallet_id}/assets")
-async def wallet_assets(wallet_id: str, refresh: bool = False):
-    w = await _get_wallet(wallet_id)
+async def wallet_assets(wallet_id: str, request: Request, refresh: bool = False):
+    principal = request.state.principal
+    w = await _get_wallet(wallet_id, principal["user_id"])
+    api_key = await _resolve_alchemy_key(principal)
     try:
-        return await _assets_for(w, refresh)
+        return await _assets_for(w, api_key, refresh)
     except AlchemyError as e:
         raise HTTPException(e.status, e.message)
 
 
 @api_router.get("/wallets/{wallet_id}/transfers")
-async def wallet_transfers(wallet_id: str, page_key: Optional[str] = None, limit: int = Query(25, ge=1, le=100), networks: Optional[str] = None):
-    w = await _get_wallet(wallet_id)
+async def wallet_transfers(wallet_id: str, request: Request, page_key: Optional[str] = None, limit: int = Query(25, ge=1, le=100), networks: Optional[str] = None):
+    principal = request.state.principal
+    w = await _get_wallet(wallet_id, principal["user_id"])
+    api_key = await _resolve_alchemy_key(principal)
     try:
         if w["chain_type"] == "evm":
             nets = [n for n in (networks.split(",") if networks else w["networks"]) if n in w["networks"]]
@@ -515,24 +610,26 @@ async def wallet_transfers(wallet_id: str, page_key: Optional[str] = None, limit
                 raise HTTPException(422, "Selecione ao menos uma rede da carteira.")
             if len(nets) > 5:
                 raise HTTPException(422, "A Alchemy aceita no máximo 5 redes por consulta de histórico.")
-            return await alchemy.fetch_evm_transfers(w["address"], nets, page_key, limit)
+            return await alchemy.fetch_evm_transfers(w["address"], nets, page_key, limit, api_key)
         if w["chain_type"] == "solana":
-            return await alchemy.fetch_solana_signatures(w["address"], page_key, limit)
+            return await alchemy.fetch_solana_signatures(w["address"], page_key, limit, api_key)
         return {"transfers": [], "partial_errors": [], "next_page": None, "unsupported": True}
     except AlchemyError as e:
         raise HTTPException(e.status, e.message)
 
 
 @api_router.get("/portfolio")
-async def portfolio():
+async def portfolio(request: Request):
+    owner_id = request.state.principal["user_id"]
     total_usd = 0.0
-    agg = await db.wallets.aggregate([{"$group": {"_id": None, "total": {"$sum": "$balance_usd"}}}]).to_list(1)
+    agg = await db.wallets.aggregate([{"$match": {"owner_id": owner_id}}, {"$group": {"_id": None, "total": {"$sum": "$balance_usd"}}}]).to_list(1)
     if agg:
         total_usd = round(agg[0]["total"], 2)
-    total_wallets = await db.wallets.count_documents({})
-    with_balance = await db.wallets.count_documents({"balance_usd": {"$gt": 0}})
-    pending = await db.wallets.count_documents({"balance_checked_at": None})
-    top_wallets = await db.wallets.find({}, {"_id": 0, "address_key": 0}).sort("balance_usd", DESCENDING).limit(12).to_list(12)
+    total_wallets = await db.wallets.count_documents({"owner_id": owner_id})
+    with_balance = await db.wallets.count_documents({"owner_id": owner_id, "balance_usd": {"$gt": 0}})
+    pending = await db.wallets.count_documents({"owner_id": owner_id, "balance_checked_at": None})
+    top_wallets = await db.wallets.find({"owner_id": owner_id}, {"_id": 0, "address_key": 0}).sort("balance_usd", DESCENDING).limit(12).to_list(12)
+
     top_ids = [w["id"] for w in top_wallets if w["balance_usd"] > 0][:200]
     caches = await db.asset_cache.find({"wallet_id": {"$in": top_ids}}, {"_id": 0}).to_list(len(top_ids)) if top_ids else []
     label_by_id = {w["id"]: w["label"] for w in top_wallets}
@@ -568,72 +665,81 @@ async def portfolio():
 
 
 @api_router.get("/settings/status")
-async def settings_status():
-    doc = await _get_settings_doc()
+async def settings_status(request: Request):
+    doc = await _get_settings_doc(request.state.principal["settings_doc_id"])
     return {"password_set": bool(doc.get("password_hash"))}
 
 
 @api_router.post("/settings/password", status_code=201)
-async def create_settings_password(body: SettingsPasswordCreate):
-    doc = await _get_settings_doc()
+async def create_settings_password(body: SettingsPasswordCreate, request: Request):
+    doc_id = request.state.principal["settings_doc_id"]
+    doc = await _get_settings_doc(doc_id)
     if doc.get("password_hash"):
         raise HTTPException(409, "Senha já configurada. Use a troca de senha.")
     password_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
-    await db.app_settings.update_one({"id": SETTINGS_ID}, {"$set": {"id": SETTINGS_ID, "password_hash": password_hash}}, upsert=True)
+    await db.app_settings.update_one({"id": doc_id}, {"$set": {"id": doc_id, "password_hash": password_hash}}, upsert=True)
     return {"password_set": True}
 
 
 @api_router.post("/settings/login")
-async def settings_login(body: SettingsLoginIn):
-    doc = await _get_settings_doc()
+async def settings_login(body: SettingsLoginIn, request: Request):
+    doc_id = request.state.principal["settings_doc_id"]
+    doc = await _get_settings_doc(doc_id)
     if not doc.get("password_hash") or not bcrypt.checkpw(body.password.encode(), doc["password_hash"].encode()):
         raise HTTPException(401, "Senha incorreta.")
     token = secrets_lib.token_urlsafe(32)
     expires = (datetime.now(timezone.utc) + timedelta(minutes=SETTINGS_SESSION_TTL_MINUTES)).isoformat()
-    await db.app_settings.update_one({"id": SETTINGS_ID}, {"$set": {"session_token": token, "session_expires_at": expires}})
+    await db.app_settings.update_one({"id": doc_id}, {"$set": {"session_token": token, "session_expires_at": expires}})
     return {"token": token, "expires_at": expires}
 
 
 @api_router.post("/settings/logout")
-async def settings_logout(x_settings_token: Optional[str] = Header(default=None)):
-    await db.app_settings.update_one({"id": SETTINGS_ID}, {"$set": {"session_token": None, "session_expires_at": None}})
+async def settings_logout(request: Request, x_settings_token: Optional[str] = Header(default=None)):
+    doc_id = request.state.principal["settings_doc_id"]
+    await db.app_settings.update_one({"id": doc_id}, {"$set": {"session_token": None, "session_expires_at": None}})
     return {"ok": True}
 
 
 @api_router.post("/settings/change-password")
-async def change_settings_password(body: SettingsPasswordChange, x_settings_token: Optional[str] = Header(default=None)):
-    await _require_settings_session(x_settings_token)
-    doc = await _get_settings_doc()
+async def change_settings_password(body: SettingsPasswordChange, request: Request, x_settings_token: Optional[str] = Header(default=None)):
+    doc_id = request.state.principal["settings_doc_id"]
+    await _require_settings_session(doc_id, x_settings_token)
+    doc = await _get_settings_doc(doc_id)
     if not bcrypt.checkpw(body.current_password.encode(), doc["password_hash"].encode()):
         raise HTTPException(401, "Senha atual incorreta.")
     new_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
-    await db.app_settings.update_one({"id": SETTINGS_ID}, {"$set": {"password_hash": new_hash, "session_token": None, "session_expires_at": None}})
+    await db.app_settings.update_one({"id": doc_id}, {"$set": {"password_hash": new_hash, "session_token": None, "session_expires_at": None}})
     return {"ok": True}
 
 
 @api_router.get("/settings/alchemy-key")
-async def get_alchemy_key_status(x_settings_token: Optional[str] = Header(default=None)):
-    await _require_settings_session(x_settings_token)
-    doc = await _get_settings_doc()
+async def get_alchemy_key_status(request: Request, x_settings_token: Optional[str] = Header(default=None)):
+    principal = request.state.principal
+    doc_id = principal["settings_doc_id"]
+    await _require_settings_session(doc_id, x_settings_token)
+    doc = await _get_settings_doc(doc_id)
     custom = doc.get("alchemy_api_key")
-    current = custom or os.environ.get("ALCHEMY_API_KEY", "")
+    current = custom or (os.environ.get("ALCHEMY_API_KEY", "") if principal["user_id"] == "admin" else "")
     preview = f"••••{current[-4:]}" if current else None
     return {"configured": bool(current), "preview": preview, "custom": bool(custom)}
 
 
 @api_router.put("/settings/alchemy-key")
-async def set_alchemy_key(body: AlchemyKeyIn, x_settings_token: Optional[str] = Header(default=None)):
-    await _require_settings_session(x_settings_token)
+async def set_alchemy_key(body: AlchemyKeyIn, request: Request, x_settings_token: Optional[str] = Header(default=None)):
+    principal = request.state.principal
+    doc_id = principal["settings_doc_id"]
+    await _require_settings_session(doc_id, x_settings_token)
     api_key = body.api_key.strip()
     try:
         await alchemy.test_api_key(api_key)
     except AlchemyError as e:
         raise HTTPException(422, f"Chave inválida: {e.message}")
     await db.app_settings.update_one(
-        {"id": SETTINGS_ID},
+        {"id": doc_id},
         {"$set": {"alchemy_api_key": api_key, "updated_at": datetime.now(timezone.utc).isoformat()}},
     )
-    os.environ["ALCHEMY_API_KEY"] = api_key
+    if principal["user_id"] == "admin":
+        os.environ["ALCHEMY_API_KEY"] = api_key
     return {"configured": True, "preview": f"••••{api_key[-4:]}"}
 
 
@@ -654,48 +760,51 @@ def _bearer(request: Request) -> Optional[str]:
     return h[7:].strip() if h.lower().startswith("bearer ") else None
 
 
-async def _valid_app_session(token: Optional[str]) -> bool:
-    if not token:
-        return False
-    doc = await db.app_sessions.find_one({"token": token}, {"_id": 0, "expires_at": 1})
-    return bool(doc and datetime.now(timezone.utc) < datetime.fromisoformat(doc["expires_at"]))
-
-
 @app.middleware("http")
 async def require_app_login(request: Request, call_next):
     path = request.url.path
     if request.method == "OPTIONS" or not path.startswith("/api") or path in PUBLIC_API_PATHS:
         return await call_next(request)
-    if not await _valid_app_session(_bearer(request)):
+    principal = await _resolve_principal(_bearer(request))
+    if not principal:
         return JSONResponse({"detail": "Faça login para continuar."}, status_code=401)
+    request.state.principal = principal
     return await call_next(request)
 
 
 @api_router.post("/auth/login")
 async def app_login(body: AppLoginIn, request: Request):
-    user, pwd = os.environ.get("APP_LOGIN_USER"), os.environ.get("APP_LOGIN_PASSWORD")
-    if not user or not pwd:
-        raise HTTPException(503, "Login do app não configurado.")
+    admin_user, admin_pwd = os.environ.get("APP_LOGIN_USER"), os.environ.get("APP_LOGIN_PASSWORD")
+    uname = body.username.strip().lower()
     ip = "*"
     fails, until = _login_fails.get(ip, (0, 0.0))
     if until > time.time():
         raise HTTPException(429, "Muitas tentativas. Aguarde um minuto e tente de novo.")
-    ok = hmac.compare_digest(body.username.strip().lower().encode(), user.strip().lower().encode()) & hmac.compare_digest(body.password.encode(), pwd.encode())
-    if not ok:
-        fails += 1
-        _login_fails[ip] = (0, time.time() + LOGIN_LOCK_SECONDS) if fails >= LOGIN_MAX_FAILS else (fails, 0.0)
-        raise HTTPException(401, "Usuário ou senha incorretos.")
+    admin_ok = bool(admin_user and admin_pwd) and bool(
+        hmac.compare_digest(uname.encode(), admin_user.strip().lower().encode())
+        & hmac.compare_digest(body.password.encode(), admin_pwd.encode())
+    )
+    user_id = "admin"
+    if not admin_ok:
+        secondary = await db.app_users.find_one({"username": uname}, {"_id": 0})
+        secondary_ok = bool(secondary) and bcrypt.checkpw(body.password.encode(), secondary["password_hash"].encode())
+        if not secondary_ok:
+            fails += 1
+            _login_fails[ip] = (0, time.time() + LOGIN_LOCK_SECONDS) if fails >= LOGIN_MAX_FAILS else (fails, 0.0)
+            raise HTTPException(401, "Usuário ou senha incorretos.")
+        user_id = secondary["id"]
     _login_fails.pop(ip, None)
     token = secrets_lib.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     await db.app_sessions.delete_many({"expires_at": {"$lt": now.isoformat()}})
-    await db.app_sessions.insert_one({"token": token, "expires_at": (now + timedelta(hours=APP_SESSION_TTL_HOURS)).isoformat()})
+    await db.app_sessions.insert_one({"token": token, "user_id": user_id, "expires_at": (now + timedelta(hours=APP_SESSION_TTL_HOURS)).isoformat()})
     return {"token": token}
 
 
 @api_router.get("/auth/me")
-async def app_me():
-    return {"ok": True}
+async def app_me(request: Request):
+    p = request.state.principal
+    return {"ok": True, "username": p["username"], "network_scope": p["network_scope"]}
 
 
 @api_router.post("/auth/logout")
@@ -729,6 +838,10 @@ logger = logging.getLogger(__name__)
 async def start_index_build():
     app.state.index_task = asyncio.create_task(ensure_indexes())  # background: a big index build must not block boot
     await _load_alchemy_override()
+    await _seed_secondary_users()
+    # wallets/jobs created before owner_id existed belong to the original (admin) account
+    await db.wallets.update_many({"owner_id": {"$exists": False}}, {"$set": {"owner_id": "admin"}})
+    await db.import_jobs.update_many({"owner_id": {"$exists": False}}, {"$set": {"owner_id": "admin"}})
     # jobs left "running" from before a restart have no task behind them anymore
     await db.import_jobs.update_many({"status": "running"}, {"$set": {"status": "error"}})
 

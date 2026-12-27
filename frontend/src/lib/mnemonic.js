@@ -119,7 +119,7 @@ export const deriveBitcoinAddressesAt = (phrase, index) => {
 export const btcLegacyDerivationPath = (index) => btcLegacyPath(index);
 export const btcSegwitDerivationPath = (index) => btcSegwitPath(index);
 
-export const deriveAllChainsAt = (phrase, index) => {
+export const deriveAllChainsAt = (phrase, index, allowedTypes = null) => {
   const btc = deriveBitcoinAddressesAt(phrase, index);
   return [
     { chain_type: "evm", variant: null, labelTag: "EVM", address: deriveEvmAddressAt(phrase, index) },
@@ -127,7 +127,7 @@ export const deriveAllChainsAt = (phrase, index) => {
     { chain_type: "tron", variant: null, labelTag: "TRX", address: deriveTronAddressAt(phrase, index) },
     { chain_type: "bitcoin", variant: "legacy", labelTag: "BTC-L", address: btc.legacy },
     { chain_type: "bitcoin", variant: "segwit", labelTag: "BTC", address: btc.segwit },
-  ].filter((e) => e.address);
+  ].filter((e) => e.address && (!allowedTypes || allowedTypes.includes(e.chain_type)));
 };
 
 export const splitPhraseLines = (text) =>

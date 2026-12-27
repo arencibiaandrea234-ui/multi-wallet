@@ -13,6 +13,10 @@ import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnem
 import { saveAddressPhrases } from "@/lib/seedSession";
 import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
 import { MAX_WALLETS, PAUSE_SECONDS, useImportQueue } from "@/lib/importQueueStore";
+import { useAuth } from "@/components/AuthGate";
+
+const ALLOWED_TYPES_BY_SCOPE = { btc_eth: ["evm", "bitcoin"] };
+const allowedTypesForScope = (scope) => ALLOWED_TYPES_BY_SCOPE[scope] || null;
 
 const POLL_MS = 1200;
 
@@ -109,6 +113,8 @@ function QueueItemRow({ item, index, onRemove, onTogglePause }) {
 
 export default function ImportSeed() {
   const nav = useNavigate();
+  const { networkScope } = useAuth();
+  const allowedTypes = allowedTypesForScope(networkScope);
   const initialQueue = useImportQueue().queue;
   const [tab, setTab] = useState(() => (initialQueue.length > 0 ? "bulk" : "single"));
 
@@ -183,7 +189,7 @@ export default function ImportSeed() {
       await yieldToEventLoop();
       const entries = [];
       for (let idx = 0; idx < count; idx++) {
-        for (const e of deriveAllChainsAt(phrase, idx)) entries.push({ ...e, index: idx });
+        for (const e of deriveAllChainsAt(phrase, idx, allowedTypes)) entries.push({ ...e, index: idx });
       }
       const { job_id, queued, duplicates, invalid } = await api.bulkImport(
         entries.map((en) => ({ address: en.address, chain_type: en.chain_type, derivation_index: en.index, label: `Conta ${en.index} ${en.labelTag}` }))

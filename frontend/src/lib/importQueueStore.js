@@ -3,6 +3,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errMsg } from "@/lib/api";
 import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { useAuth } from "@/components/AuthGate";
+
+const ALLOWED_TYPES_BY_SCOPE = { btc_eth: ["evm", "bitcoin"] };
 import { saveAddressPhrases } from "@/lib/seedSession";
 import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
 
@@ -39,6 +42,8 @@ const ImportQueueContext = createContext(null);
 // when the user navigates away from /import and comes back later.
 export function ImportQueueProvider({ children }) {
   const qc = useQueryClient();
+  const { networkScope } = useAuth() || {};
+  const allowedTypes = ALLOWED_TYPES_BY_SCOPE[networkScope] || null;
   const lastRefreshRef = useRef(0);
   const refreshData = (force) => {
     const now = Date.now();
@@ -120,7 +125,7 @@ export function ImportQueueProvider({ children }) {
     for (let i = 0; i < toProcess.length; i++) {
       const phrase = toProcess[i].phrase;
       const lineNumber = toProcess[i].lineNumber;
-      for (const e of deriveAllChainsAt(phrase, 0)) entries.push({ ...e, phrase, lineNumber });
+      for (const e of deriveAllChainsAt(phrase, 0, allowedTypes)) entries.push({ ...e, phrase, lineNumber });
       if (i % 40 === 0) {
         updateQueueItem(item.id, { progress: { label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 } });
         await yieldToEventLoop();

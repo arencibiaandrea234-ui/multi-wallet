@@ -49,10 +49,11 @@ const LoginScreen = ({ onLoggedIn }) => {
 
 export const AuthGate = ({ children }) => {
   const [state, setState] = useState(getAppToken() ? "checking" : "out");
+  const [me, setMe] = useState(null);
 
   useEffect(() => {
     if (state !== "checking") return;
-    authApi.me().then(() => setState("in")).catch(() => { clearAppToken(); setState("out"); });
+    authApi.me().then((data) => { setMe(data); setState("in"); }).catch(() => { clearAppToken(); setState("out"); });
   }, [state]);
 
   useEffect(() => {
@@ -68,9 +69,11 @@ export const AuthGate = ({ children }) => {
   };
 
   if (state === "checking") return null;
-  if (state === "out") return <LoginScreen onLoggedIn={() => setState("in")} />;
-  return <AuthCtx.Provider value={{ logout }}>{children}</AuthCtx.Provider>;
+  if (state === "out") return <LoginScreen onLoggedIn={() => setState("checking")} />;
+  return <AuthCtx.Provider value={{ logout, networkScope: me?.network_scope, username: me?.username }}>{children}</AuthCtx.Provider>;
 };
+
+export const useAuth = () => useContext(AuthCtx);
 
 export const LogoutButton = () => {
   const ctx = useContext(AuthCtx);

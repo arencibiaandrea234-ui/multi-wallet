@@ -100,10 +100,6 @@ def detect_chain_type(address: str) -> str | None:
     return None
 
 
-def _key() -> str:
-    return os.environ["ALCHEMY_API_KEY"]
-
-
 async def test_api_key(api_key: str) -> None:
     url = f"https://eth-mainnet.g.alchemy.com/v2/{api_key}"
     payload = {"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}
@@ -212,8 +208,8 @@ def _chunk_by_network_budget(items: list[dict], max_addresses: int = 3, max_netw
     return chunks
 
 
-async def fetch_assets_bulk(items: list[dict], on_chunk=None, concurrency: int = 5, pause_event: asyncio.Event | None = None) -> None:
-    url = f"{HOST}/data/v1/{_key()}/assets/tokens/by-address"
+async def fetch_assets_bulk(items: list[dict], api_key: str, on_chunk=None, concurrency: int = 5, pause_event: asyncio.Event | None = None) -> None:
+    url = f"{HOST}/data/v1/{api_key}/assets/tokens/by-address"
     sem = asyncio.Semaphore(concurrency)
     chunks = _chunk_by_network_budget(items)
 
@@ -254,8 +250,8 @@ async def fetch_assets_bulk(items: list[dict], on_chunk=None, concurrency: int =
     await asyncio.gather(*(run(c) for c in chunks))
 
 
-async def fetch_assets(address: str, networks: list[str]) -> dict:
-    url = f"{HOST}/data/v1/{_key()}/assets/tokens/by-address"
+async def fetch_assets(address: str, networks: list[str], api_key: str) -> dict:
+    url = f"{HOST}/data/v1/{api_key}/assets/tokens/by-address"
     tokens, errors, page_key = [], [], None
     for _ in range(5):
         body = {
@@ -304,8 +300,8 @@ def _parse_transfer(t: dict, wallet: str) -> dict:
     }
 
 
-async def fetch_evm_transfers(address: str, networks: list[str], page_key: str | None, limit: int) -> dict:
-    url = f"{HOST}/data/v1/{_key()}/transfers/by-address"
+async def fetch_evm_transfers(address: str, networks: list[str], page_key: str | None, limit: int, api_key: str) -> dict:
+    url = f"{HOST}/data/v1/{api_key}/transfers/by-address"
     body = {
         "address": address,
         "networks": networks,
@@ -323,12 +319,12 @@ async def fetch_evm_transfers(address: str, networks: list[str], page_key: str |
     }
 
 
-async def fetch_solana_signatures(address: str, page_key: str | None, limit: int) -> dict:
+async def fetch_solana_signatures(address: str, page_key: str | None, limit: int, api_key: str) -> dict:
     cfg = {"transactionDetails": "signatures", "sortOrder": "desc", "limit": limit}
     if page_key:
         cfg["paginationToken"] = page_key
     payload = {"jsonrpc": "2.0", "id": 1, "method": "getTransactionsForAddress", "params": [address, cfg]}
-    data = await _request("POST", f"{SOLANA_RPC}/v2/{_key()}", json=payload)
+    data = await _request("POST", f"{SOLANA_RPC}/v2/{api_key}", json=payload)
     if data.get("error"):
         raise AlchemyError("A Alchemy recusou a consulta de histórico Solana.")
     res = data.get("result") or {}
@@ -345,8 +341,8 @@ async def fetch_solana_signatures(address: str, page_key: str | None, limit: int
     return {"transfers": items, "partial_errors": [], "next_page": res.get("paginationToken")}
 
 
-async def _fetch_prices_by_symbol(symbols: list[str]) -> dict[str, Decimal]:
-    url = f"{HOST}/prices/v1/{_key()}/tokens/by-symbol?" + "&".join(f"symbols={s}" for s in symbols)
+async def _fetch_prices_by_symbol(symbols: list[str], api_key: str) -> dict[str, Decimal]:
+    url = f"{HOST}/prices/v1/{api_key}/tokens/by-symbol?" + "&".join(f"symbols={s}" for s in symbols)
     try:
         data = await _request("GET", url)
     except AlchemyError:
@@ -371,8 +367,8 @@ def _tron_trigger_param(address: str) -> str:
     return base58.b58decode_check(address)[1:].hex().rjust(64, "0")
 
 
-async def fetch_tron_balance(address: str, trx_price: Decimal | None = None) -> dict:
-    base_url = f"https://tron-mainnet.g.alchemy.com/v2/{_key()}"
+async def fetch_tron_balance(address: str, api_key: str, trx_price: Decimal | None = None) -> dict:
+    base_url = f"https://tron-mainnet.g.alchemy.com/v2/{api_key}"
     async with httpx.AsyncClient(timeout=20) as client:
         try:
             acc_resp = await client.post(f"{base_url}/wallet/getaccount", json={"address": address, "visible": True})
@@ -386,7 +382,7 @@ async def fetch_tron_balance(address: str, trx_price: Decimal | None = None) -> 
             acc = {}
         trx_raw = int(acc.get("balance") or 0)
         if trx_price is None:
-            prices = await _fetch_prices_by_symbol(["TRX"])
+            prices = await _fetch_prices_by_symbol(["TRX"], api_key)
             trx_price = prices.get("TRX")
         trx_amount = Decimal(trx_raw).scaleb(-6)
         tokens = [{
@@ -420,8 +416,8 @@ async def fetch_tron_balance(address: str, trx_price: Decimal | None = None) -> 
     return {"tokens": tokens, "partial_errors": [], "error": None}
 
 
-async def fetch_tron_balances_bulk(addresses: list[str], on_result, concurrency: int = 5, pause_event: asyncio.Event | None = None) -> None:
-    prices = await _fetch_prices_by_symbol(["TRX"])
+async def fetch_tron_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 5, pause_event: asyncio.Event | None = None) -> None:
+    prices = await _fetch_prices_by_symbol(["TRX"], api_key)
     trx_price = prices.get("TRX")
     sem = asyncio.Semaphore(concurrency)
 
@@ -430,7 +426,7 @@ async def fetch_tron_balances_bulk(addresses: list[str], on_result, concurrency:
             if pause_event is not None:
                 await pause_event.wait()
             try:
-                res = await fetch_tron_balance(addr, trx_price=trx_price)
+                res = await fetch_tron_balance(addr, api_key, trx_price=trx_price)
             except AlchemyError as e:
                 res = {"error": e.message}
             except Exception:
@@ -463,7 +459,7 @@ async def _fetch_btc_balances_batch(addresses: list[str]) -> dict[str, int] | No
     return out
 
 
-async def fetch_bitcoin_balance(address: str, btc_price: Decimal | None = None, providers: list[str] | None = None) -> dict:
+async def fetch_bitcoin_balance(address: str, api_key: str, btc_price: Decimal | None = None, providers: list[str] | None = None) -> dict:
     data = None
     async with httpx.AsyncClient(timeout=10) as client:
         for attempt in range(2):
@@ -488,7 +484,7 @@ async def fetch_bitcoin_balance(address: str, btc_price: Decimal | None = None, 
 
     if raw > 0:
         if btc_price is None:
-            prices = await _fetch_prices_by_symbol(["BTC"])
+            prices = await _fetch_prices_by_symbol(["BTC"], api_key)
             btc_price = prices.get("BTC")
         price = btc_price
         tokens.append({
@@ -510,10 +506,10 @@ def _btc_token_from_raw(raw: int, btc_price: Decimal | None) -> dict:
     }
 
 
-async def fetch_bitcoin_balances_bulk(addresses: list[str], on_result, concurrency: int = 3, pause_event: asyncio.Event | None = None) -> None:
+async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 3, pause_event: asyncio.Event | None = None) -> None:
     # First try batching through blockchain.info (1 call covers up to BTC_BATCH_SIZE addresses).
     # Addresses it couldn't resolve fall back to the per-address esplora lookup (blockstream/mempool, with retry).
-    prices = await _fetch_prices_by_symbol(["BTC"])
+    prices = await _fetch_prices_by_symbol(["BTC"], api_key)
     btc_price = prices.get("BTC")
     batches = [addresses[i:i + BTC_BATCH_SIZE] for i in range(0, len(addresses), BTC_BATCH_SIZE)]
     batch_sem = asyncio.Semaphore(2)
@@ -542,7 +538,7 @@ async def fetch_bitcoin_balances_bulk(addresses: list[str], on_result, concurren
             if pause_event is not None:
                 await pause_event.wait()
             try:
-                res = await fetch_bitcoin_balance(addr, btc_price=btc_price, providers=providers)
+                res = await fetch_bitcoin_balance(addr, api_key, btc_price=btc_price, providers=providers)
             except AlchemyError as e:
                 res = {"error": e.message}
             except Exception:
