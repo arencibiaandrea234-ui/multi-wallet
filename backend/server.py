@@ -40,7 +40,7 @@ INDEXES: dict[str, list[IndexModel]] = {
     "wallets": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("created_at", ASCENDING)], name="created_at"),
-        IndexModel([("address_key", ASCENDING)], name="address_key", unique=True),
+        IndexModel([("owner_id", ASCENDING), ("address_key", ASCENDING)], name="owner_address_key", unique=True),
         IndexModel([("balance_usd", DESCENDING), ("id", ASCENDING)], name="balance_desc_id"),
         IndexModel([("owner_id", ASCENDING), ("balance_usd", DESCENDING), ("id", ASCENDING)], name="owner_balance_desc_id"),
     ],
@@ -173,7 +173,7 @@ async def _resolve_principal(token: Optional[str]) -> Optional[dict]:
     u = await db.app_users.find_one({"id": user_id}, {"_id": 0})
     if not u:
         return None
-    return {"user_id": u["id"], "username": u["username"], "network_scope": u["network_scope"], "settings_doc_id": u["username"]}
+    return {"user_id": u["id"], "username": u["username"], "network_scope": u["network_scope"], "settings_doc_id": f"user:{u['id']}"}
 
 
 async def _resolve_alchemy_key(principal: dict) -> str:
@@ -435,7 +435,7 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
         })
     existing_keys = set()
     if to_insert:
-        cursor = db.wallets.find({"address_key": {"$in": [d["address_key"] for d in to_insert]}}, {"address_key": 1})
+        cursor = db.wallets.find({"owner_id": owner_id, "address_key": {"$in": [d["address_key"] for d in to_insert]}}, {"address_key": 1})
         existing_keys = {d["address_key"] async for d in cursor}
     fresh = [d for d in to_insert if d["address_key"] not in existing_keys]
     duplicates += len(to_insert) - len(fresh)
@@ -533,7 +533,7 @@ async def create_wallet(body: WalletIn, request: Request):
         raise HTTPException(403, "Este tipo de carteira não está disponível para esta conta.")
     networks = _validate_networks(chain_type, body.networks, principal["network_scope"])
     key = address.lower() if chain_type == "evm" else address
-    if await db.wallets.find_one({"address_key": key}):
+    if await db.wallets.find_one({"owner_id": principal["user_id"], "address_key": key}):
         raise HTTPException(409, "Esta carteira já está cadastrada.")
     doc = {
         "id": str(uuid.uuid4()),
@@ -836,6 +836,8 @@ logger = logging.getLogger(__name__)
 
 @app.on_event("startup")
 async def start_index_build():
+    with suppress(Exception):
+        await db.wallets.drop_index("address_key")  # superseded by the per-owner compound unique index
     app.state.index_task = asyncio.create_task(ensure_indexes())  # background: a big index build must not block boot
     await _load_alchemy_override()
     await _seed_secondary_users()

@@ -1,0 +1,41 @@
+{
+  "summary": "Tested the new multi-account feature (admin 'full' scope vs. 'bitcoin' btc_eth scope) on the backend and in the browser. Backend: 13 of 15 pytest tests in /app/backend/tests/test_multi_account.py pass. They cover login (right and wrong password), /auth/me scope, /networks (2 networks for bitcoin, 10 for admin), wallet isolation (list, get, patch and delete across accounts all hidden or 404), clear-all isolation (done only as bitcoin), manual add with an allowed network vs. a disallowed one (403), TRON and Solana rejected for manual add and dropped in bulk-import, patching to a disallowed network rejected, and 503 without a key on bulk-import, assets and rescan with no fallback to the global key. The settings password, login, alchemy-key status (configured:false) and a fake key (422) all work, and bitcoin's settings token is refused for admin settings. Frontend: bitcoin login works; the add-wallet picker shows only the Ethereum chip; single and bulk seed import send only evm and bitcoin chain_types; with no key the user gets a friendly toast or queue error saying to configure the Alchemy key (no crash); logging out and back in as admin in the same tab shows all 7 EVM chips. Two failures. (1) A real bug: the unique address index is global, not per account, so the same address cannot be in both accounts. (2) An environment mismatch: admin has 0 wallets in this preview DB, not the non-empty list the briefing expected.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/wallets and POST /api/wallets/bulk-import", "issue": "Breaks account isolation. The wallets index address_key is unique across all accounts, and both create_wallet (find_one({'address_key': key})) and bulk_import (existing_keys lookup) check duplicates across ALL owners. Reproduced: admin adds 0xabc, then bitcoin adds the same 0xabc and gets 409 'Esta carteira já está cadastrada.' In bulk-import the address is silently counted as a duplicate and never added for bitcoin. Effects: (a) if the owner imports the same seed in both accounts, the second account gets no ETH/BTC wallets; (b) the 409 tells one account which addresses the other account holds (information leak).", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "_resolve_principal / settings_doc_id", "issue": "A secondary user's settings doc id is its raw username. If a user were ever named 'app_settings' it would share the admin settings doc. Use a prefixed id such as 'user:<id>'."},
+      {"endpoint": "POST /api/auth/login", "issue": "The lockout bucket is global (ip='*') and shared by both accounts: 8 wrong tries on one account lock out the other for 60s. This behavior existed before this change."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "AddWalletDialog", "issue": "guessType() recognizes only evm and solana, so a Bitcoin address (e.g. 1Boat… or bc1…) shows 'Endereço não reconhecido (… Bitcoin não é suportado)' and cannot be added manually. For the 'bitcoin' account this is the main use case. The dialog text also mentions Solana, which this account cannot use.", "selector": "[data-testid='add-wallet-network-hint']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/import (bitcoin account)", "issues": ["The subtitle still says 'Gera contas EVM (Ethereum, BNB Smart Chain, Polygon, Base, Arbitrum, Optimism, Avalanche), Solana, TRON e Bitcoin…' but this account only derives Ethereum and Bitcoin. Make the copy depend on the account's scope."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_multi_account.py", "/app/test_reports/pytest/pytest_multi_account.xml"],
+  "action_items": [
+    "Make wallet uniqueness per account: replace the unique index address_key with a unique compound index (owner_id, address_key), and add owner_id to the duplicate checks in create_wallet and bulk_import_wallets. Drop the old 'address_key' unique index (ensure_indexes will not drop it automatically).",
+    "AddWalletDialog: detect Bitcoin (and TRON for admin) addresses, or rely on the backend's detection, so the bitcoin account can add BTC addresses manually. Base the description and hint text on networkScope.",
+    "Base the ImportSeed subtitle on networkScope.",
+    "Optional: clear the react-query cache (queryClient.clear()) and sessionStorage import queue/seed phrases on logout, so nothing from one account can carry over to the other in the same tab."
+  ],
+  "critical_code_review_comments": [
+    "Global unique address_key index (see the critical issue above) is the main gap in isolation.",
+    "settings_doc_id = username can collide with SETTINGS_ID ('app_settings').",
+    "The frontend uses sessionStorage (import queue, seed phrases) and a shared QueryClient that are not reset on logout. Switching accounts in the same tab worked in testing because AuthGate unmounts its children, but the stored queue survives the switch."
+  ],
+  "updated_files": ["/app/backend/tests/test_multi_account.py"],
+  "success_rate": {"backend": "87% (13/15; 1 real bug, 1 environment mismatch: admin has 0 wallets in this DB)", "frontend": "90% (the requested flows passed; BTC manual add is not possible in the UI)"},
+  "test_credentials": "Admin: env APP_LOGIN_USER=donas / APP_LOGIN_PASSWORD (from the backend process env). Secondary: bitcoin / Ads102030@@. /app/memory/test_credentials.md is missing; it should be created.",
+  "seed_data_creation": "Created only TEST_ wallets and deleted them by id (wallets=0 and import_jobs=0 afterwards; admin had 0 wallets before and after). One app_settings doc {id:'bitcoin'} with a settings password hash and no alchemy key now remains.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "SETTINGS PASSWORD SET FOR 'bitcoin' ACCOUNT: 'TEST_btcset1' (doc app_settings id='bitcoin', no alchemy_api_key). The main agent may reset it by unsetting password_hash on that doc. In this preview DB the admin account has 0 wallets (the briefing assumed it had many), so the 'admin wallets non-empty' regression test fails for environment reasons only. Run the tests with: APP_LOGIN_USER, APP_LOGIN_PASSWORD, BTC_TEST_USER=bitcoin, BTC_TEST_PASSWORD, BTC_SETTINGS_PASSWORD=TEST_btcset1, REACT_APP_BACKEND_URL. The test_same_address_both_accounts test will pass once uniqueness is per owner.",
+  "rca of the issue": "Cross-account collision: INDEXES['wallets'] declares IndexModel('address_key', unique=True), and create_wallet/bulk_import query {'address_key': key} with no owner_id. Repro: as admin, POST /api/wallets with address X; then as bitcoin, POST /api/wallets with X and networks ['eth-mainnet'] returns 409. Fix: use a unique compound index (owner_id, address_key), add owner_id to both duplicate lookups, and drop the legacy index."
+}

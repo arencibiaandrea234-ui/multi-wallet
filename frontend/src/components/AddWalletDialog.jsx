@@ -17,9 +17,15 @@ const isSolKey = (a) => {
   const pad = a.length - a.replace(/^1+/, "").length;
   return pad + Math.ceil(n.toString(2).length / 8) === 32;
 };
+const isBtcAddr = (a) => /^(bc1[a-z0-9]{25,90}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/.test(a.trim());
+const isTronAddr = (a) => /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a.trim());
 const guessType = (a) => {
   const v = a.trim();
-  return /^0x[0-9a-fA-F]{40}$/.test(v) ? "evm" : isSolKey(v) ? "solana" : null;
+  if (/^0x[0-9a-fA-F]{40}$/.test(v)) return "evm";
+  if (isSolKey(v)) return "solana";
+  if (isBtcAddr(v)) return "bitcoin";
+  if (isTronAddr(v)) return "tron";
+  return null;
 };
 
 export const AddWalletDialog = () => {
@@ -62,7 +68,7 @@ export const AddWalletDialog = () => {
       <DialogContent data-testid="add-wallet-dialog" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Nova carteira</DialogTitle>
-          <DialogDescription>Somente endereço público. A Alchemy atende endereços EVM (0x…) e Solana.</DialogDescription>
+          <DialogDescription>Somente endereço público. Aceita EVM (0x…), Bitcoin, Solana e TRON.</DialogDescription>
         </DialogHeader>
         <form
           className="space-y-5"
@@ -77,14 +83,14 @@ export const AddWalletDialog = () => {
           </div>
           <div className="space-y-2">
             <Label htmlFor="wallet-address">Endereço</Label>
-            <Input id="wallet-address" data-testid="add-wallet-address-input" className="font-mono-num" value={address} onChange={(e) => onAddress(e.target.value)} placeholder="0x… ou endereço Solana" required />
+            <Input id="wallet-address" data-testid="add-wallet-address-input" className="font-mono-num" value={address} onChange={(e) => onAddress(e.target.value)} placeholder="0x…, bc1…, T… ou endereço Solana" required />
           </div>
           <div className="space-y-2">
             <Label>Redes a consultar</Label>
             {type ? (
               <NetworkPicker type={type} value={networks} onChange={setNetworks} testPrefix="add-wallet-network" />
             ) : (
-              <p className="text-xs text-muted-foreground" data-testid="add-wallet-network-hint">{address.trim() ? "Endereço não reconhecido (a Alchemy atende EVM e Solana; Bitcoin não é suportado)." : "Cole o endereço para ver as redes disponíveis."}</p>
+              <p className="text-xs text-muted-foreground" data-testid="add-wallet-network-hint">{address.trim() ? "Endereço não reconhecido." : "Cole o endereço para ver as redes disponíveis."}</p>
             )}
           </div>
           <Button type="submit" data-testid="add-wallet-submit-button" className="w-full rounded-full" disabled={m.isPending || !label.trim() || !type || networks.length === 0}>
