@@ -60,6 +60,7 @@ const QUEUE_LABELS = {
 function QueueItemRow({ item, index, onRemove, onTogglePause }) {
   const pct = item.progress?.total ? ((item.progress.processed || 0) / item.progress.total) * 100 : item.progress?.pct || 0;
   const isPaused = item.status === "checking" && item.progress?.paused;
+  const isWaiting = item.status === "checking" && item.progress?.waiting && !isPaused;
   return (
     <div className="rounded-2xl border border-border p-4" data-testid={`import-queue-item-${index}`}>
       <div className="flex items-center justify-between gap-3">
@@ -69,7 +70,7 @@ function QueueItemRow({ item, index, onRemove, onTogglePause }) {
             className={`text-xs ${item.status === "error" ? "text-destructive" : item.status === "done" ? "text-emerald-400" : isPaused ? "text-amber-400" : "text-muted-foreground"}`}
             data-testid={`import-queue-item-${index}-status`}
           >
-            {isPaused ? "Pausado" : QUEUE_LABELS[item.status] || item.status}
+            {isPaused ? "Pausado" : isWaiting ? "Aguardando verificação…" : QUEUE_LABELS[item.status] || item.status}
           </span>
           {item.status === "checking" && (
             <button
@@ -92,7 +93,7 @@ function QueueItemRow({ item, index, onRemove, onTogglePause }) {
       {(item.status === "deriving" || item.status === "importing" || item.status === "checking") && (
         <div className="mt-3 space-y-1.5">
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>{isPaused ? `Pausado · ${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas` : item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
+            <span>{isWaiting ? "Na fila para verificar saldos (um arquivo por vez)" : isPaused ? `Pausado · ${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas` : item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
             {item.progress?.with_balance !== undefined && <span>{item.progress.with_balance} com saldo</span>}
           </div>
           <Progress value={pct} />

@@ -299,17 +299,30 @@ async def _assets_for(wallet: dict, api_key: str, refresh: bool = False) -> dict
 
 
 _job_pause_events: dict[str, asyncio.Event] = {}
+_owner_scan_locks: dict[str, asyncio.Lock] = {}  # balance checks run one job at a time per account (FIFO)
 
 
-async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str) -> None:
+async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id: str) -> None:
     by_addr = {w["address"]: w for w in wallets}
     evm_sol_items = [{"address": w["address"], "networks": w["networks"]} for w in wallets if w["chain_type"] in ("evm", "solana")]
     tron_addrs = [w["address"] for w in wallets if w["chain_type"] == "tron"]
     btc_addrs = [w["address"] for w in wallets if w["chain_type"] == "bitcoin"]
-    state = {"processed": 0, "with_balance": 0}
     pause_event = asyncio.Event()
     pause_event.set()
     _job_pause_events[job_id] = pause_event
+    lock = _owner_scan_locks.setdefault(owner_id, asyncio.Lock())
+    try:
+        async with lock:
+            if not await db.import_jobs.find_one({"id": job_id}, {"_id": 1}):
+                return
+            await db.import_jobs.update_one({"id": job_id}, {"$set": {"waiting": False}})
+            await _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event)
+    finally:
+        _job_pause_events.pop(job_id, None)
+
+
+async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event) -> None:
+    state = {"processed": 0, "with_balance": 0}
 
     async def on_chunk(result: dict):
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -353,8 +366,6 @@ async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str) -> None:
     except Exception:
         logger.exception("scan job %s failed", job_id)
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "error"}})
-    finally:
-        _job_pause_events.pop(job_id, None)
 
 
 @api_router.get("/networks")
@@ -454,13 +465,14 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
         "duplicates": duplicates,
         "invalid": invalid,
         "status": "running" if fresh else "done",
+        "waiting": bool(fresh),
         "paused": False,
         "created_at": now_iso,
     })
     if fresh:
         for d in fresh:
             d.pop("address_key", None)
-        asyncio.create_task(_run_scan_job(job_id, fresh, api_key))
+        asyncio.create_task(_run_scan_job(job_id, fresh, api_key, owner_id))
     return {"job_id": job_id, "queued": len(fresh), "duplicates": duplicates, "invalid": invalid}
 
 
@@ -505,9 +517,9 @@ async def rescan_wallets(request: Request):
     job_id = str(uuid.uuid4())
     await db.import_jobs.insert_one({
         "id": job_id, "owner_id": owner_id, "total": len(wallets), "processed": 0, "with_balance": 0,
-        "duplicates": 0, "invalid": 0, "status": "running", "paused": False, "created_at": datetime.now(timezone.utc).isoformat(),
+        "duplicates": 0, "invalid": 0, "status": "running", "waiting": True, "paused": False, "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    asyncio.create_task(_run_scan_job(job_id, wallets, api_key))
+    asyncio.create_task(_run_scan_job(job_id, wallets, api_key, owner_id))
     return {"job_id": job_id, "queued": len(wallets)}
 
 
