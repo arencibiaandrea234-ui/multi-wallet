@@ -20,6 +20,7 @@ const loadQueue = () => {
     return raw.map((it) => {
       if (it.status === "done" || it.status === "error") return it;
       if (it.status === "checking" && it.progress?.id) return it;
+      if (!it.text) return { ...it, status: "error", progress: null, error: "Interrompido ao recarregar a página. Envie o arquivo de novo (o que já foi enviado não duplica)." };
       return { ...it, status: "queued", progress: null };
     });
   } catch {
@@ -84,8 +85,9 @@ export function ImportQueueProvider({ children }) {
           continue;
         }
         const finished = [];
+        const polled = new Set(checking.map((it) => it.progress.id));
         const next = (it) => {
-          if (it.status !== "checking" || !it.progress?.id) return it;
+          if (it.status !== "checking" || !it.progress?.id || !polled.has(it.progress.id)) return it;
           const job = byId[it.progress.id];
           if (!job) return { ...it, status: "error", error: "Importação não encontrada." };
           if (job.status === "running") return { ...it, progress: job };
@@ -121,6 +123,7 @@ export function ImportQueueProvider({ children }) {
       }
       refreshData(true);
     }
+    queueRef.current = queueRef.current.map((it) => (it.id === id ? { ...it, ...patch } : it));
     setQueue((q) => q.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   };
 

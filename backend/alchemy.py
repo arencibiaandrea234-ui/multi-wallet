@@ -162,7 +162,7 @@ async def _request(method: str, url: str, *, json=None):
                     wait = float(resp.headers.get("retry-after", 0))
                 except ValueError:
                     wait = 0
-                _start_cooldown(max(wait, min(30, 1.5 * 2**attempt)))
+                _start_cooldown(max(wait, min(8, 1.0 * 2**attempt)))
             if attempt < attempts - 1:
                 if resp.status_code != 429:
                     await asyncio.sleep(min(20, 1.5 * 2**attempt) * (0.5 + random.random()))

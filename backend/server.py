@@ -348,7 +348,8 @@ async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id
 
 
 async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, done_offset=0, with_balance=0) -> None:
-    state = {"processed": done_offset, "with_balance": with_balance}
+    state = {"processed": done_offset, "with_balance": with_balance, "retrying": False}
+    errored: set[str] = set()
 
     async def on_chunk(result: dict):
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -356,8 +357,10 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
         for addr, r in result.items():
             w = by_addr[addr]
             if r.get("error"):
+                errored.add(addr)
                 wallet_ops.append(UpdateOne({"id": w["id"]}, {"$set": {"balance_checked_at": now_iso, "balance_error": r["error"]}}))
             else:
+                errored.discard(addr)
                 total = round(sum(t["value_usd"] or 0 for t in r["tokens"]), 2)
                 if r["tokens"]:  # empty wallets need no cached asset list (the modal fetches live when there is none)
                     payload = {
@@ -370,7 +373,8 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
                 wallet_ops.append(UpdateOne({"id": w["id"]}, {"$set": {"balance_usd": total, "balance_checked_at": now_iso, "balance_error": None}}))
                 if total > 0:
                     state["with_balance"] += 1
-            state["processed"] += 1
+            if not state["retrying"]:
+                state["processed"] += 1
         if cache_ops:
             await db.asset_cache.bulk_write(cache_ops, ordered=False)
         if wallet_ops:
@@ -380,16 +384,32 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
     async def on_single(addr, res):
         await on_chunk({addr: res})
 
-    tasks = []
-    if evm_sol_items:
-        tasks.append(alchemy.fetch_assets_bulk(evm_sol_items, api_key, on_chunk=on_chunk, pause_event=pause_event))
-    if tron_addrs:
-        tasks.append(alchemy.fetch_tron_balances_bulk(tron_addrs, api_key, on_single, pause_event=pause_event))
-    if btc_addrs:
-        tasks.append(alchemy.fetch_bitcoin_balances_bulk(btc_addrs, api_key, on_single, pause_event=pause_event, on_batch=on_chunk))
+    def build_tasks(only: Optional[set]):
+        keep = (lambda a: only is None or a in only)
+        evm_sol = [i for i in evm_sol_items if keep(i["address"])]
+        tron = [a for a in tron_addrs if keep(a)]
+        btc = [a for a in btc_addrs if keep(a)]
+        out = []
+        if evm_sol:
+            out.append(alchemy.fetch_assets_bulk(evm_sol, api_key, on_chunk=on_chunk, pause_event=pause_event))
+        if tron:
+            out.append(alchemy.fetch_tron_balances_bulk(tron, api_key, on_single, pause_event=pause_event))
+        if btc:
+            out.append(alchemy.fetch_bitcoin_balances_bulk(btc, api_key, on_single, pause_event=pause_event, on_batch=on_chunk))
+        return out
+
     try:
+        tasks = build_tasks(None)
         if tasks:
             await asyncio.gather(*tasks)
+        for _ in range(2):  # wallets that hit a rate limit get another pass once the provider calms down
+            if not errored:
+                break
+            await asyncio.sleep(10)
+            state["retrying"] = True
+            retry = build_tasks(set(errored))
+            if retry:
+                await asyncio.gather(*retry)
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "done"}})
     except Exception:
         logger.exception("scan job %s failed", job_id)
@@ -592,6 +612,7 @@ async def clear_wallets(request: Request):
 
 @api_router.post("/wallets", status_code=201)
 async def create_wallet(body: WalletIn, request: Request):
+    _portfolio_cache.pop(request.state.principal["user_id"], None)
     principal = request.state.principal
     address = body.address.strip()
     chain_type = alchemy.detect_chain_type(address)
@@ -628,6 +649,7 @@ async def create_wallet(body: WalletIn, request: Request):
 
 @api_router.patch("/wallets/{wallet_id}")
 async def update_wallet(wallet_id: str, body: WalletUpdate, request: Request):
+    _portfolio_cache.pop(request.state.principal["user_id"], None)
     principal = request.state.principal
     w = await _get_wallet(wallet_id, principal["user_id"])
     upd = {}
@@ -643,6 +665,7 @@ async def update_wallet(wallet_id: str, body: WalletUpdate, request: Request):
 
 @api_router.delete("/wallets/{wallet_id}", status_code=204)
 async def delete_wallet(wallet_id: str, request: Request):
+    _portfolio_cache.pop(request.state.principal["user_id"], None)
     owner_id = request.state.principal["user_id"]
     res = await db.wallets.delete_one({"id": wallet_id, "owner_id": owner_id})
     if not res.deleted_count:
@@ -931,6 +954,7 @@ async def _resume_scan_jobs() -> None:
             if not wallets or not api_key:
                 await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"status": "done" if not wallets else "error", "waiting": False}})
                 continue
+            await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"paused": False}})
             asyncio.create_task(_run_scan_job(job["id"], wallets, api_key, owner, job.get("total", len(wallets)) - len(wallets), job.get("with_balance", 0)))
     except Exception:
         logger.exception("could not resume scan jobs")
