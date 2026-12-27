@@ -1,12 +1,29 @@
 import { createContext, useContext, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { LogOut, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { authApi, clearAppToken, errMsg, getAppToken, setAppToken } from "@/lib/api";
+import { clearSeedSession } from "@/lib/seedSession";
+import { clearSettingsToken } from "@/lib/settingsSession";
+import { clearImportQueueStorage } from "@/lib/importQueueStore";
 
 const AuthCtx = createContext(null);
 
+// Wipes everything this tab kept about whoever was previously signed in: the token, the revealed-seed-phrase
+// map, the import queue, the settings-page session and the React Query cache. Without this, switching
+// accounts in the same tab could resume one user's import queue (or show its cached data) under the next
+// user's session.
+const wipeLocalSession = (qc) => {
+  clearAppToken();
+  clearImportQueueStorage();
+  clearSeedSession();
+  clearSettingsToken();
+  qc.clear();
+};
+
 const LoginScreen = ({ onLoggedIn }) => {
+  const qc = useQueryClient();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -18,6 +35,7 @@ const LoginScreen = ({ onLoggedIn }) => {
     setError("");
     try {
       const { token } = await authApi.login(username, password);
+      wipeLocalSession(qc); // in case a previous account was left signed in on this same tab
       setAppToken(token);
       onLoggedIn();
     } catch (err) {
@@ -48,23 +66,26 @@ const LoginScreen = ({ onLoggedIn }) => {
 };
 
 export const AuthGate = ({ children }) => {
+  const qc = useQueryClient();
   const [state, setState] = useState(getAppToken() ? "checking" : "out");
   const [me, setMe] = useState(null);
 
   useEffect(() => {
     if (state !== "checking") return;
-    authApi.me().then((data) => { setMe(data); setState("in"); }).catch(() => { clearAppToken(); setState("out"); });
+    authApi.me().then((data) => { setMe(data); setState("in"); }).catch(() => { wipeLocalSession(qc); setState("out"); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
   useEffect(() => {
-    const h = () => setState("out");
+    const h = () => { wipeLocalSession(qc); setState("out"); };
     window.addEventListener("app-logout", h);
     return () => window.removeEventListener("app-logout", h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const logout = async () => {
     try { await authApi.logout(); } catch { /* ignore */ }
-    clearAppToken();
+    wipeLocalSession(qc);
     setState("out");
   };
 

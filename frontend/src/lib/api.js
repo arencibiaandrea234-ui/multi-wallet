@@ -3,9 +3,11 @@ import axios from "axios";
 const http = axios.create({ baseURL: `${process.env.REACT_APP_BACKEND_URL}/api`, timeout: 60000 });
 
 const TOKEN_KEY = "appToken";
-export const getAppToken = () => localStorage.getItem(TOKEN_KEY);
-export const setAppToken = (t) => localStorage.setItem(TOKEN_KEY, t);
-export const clearAppToken = () => localStorage.removeItem(TOKEN_KEY);
+// sessionStorage (not localStorage): each browser tab/window keeps its own login, so two different
+// accounts open in two tabs of the same browser never share or overwrite each other's session.
+export const getAppToken = () => sessionStorage.getItem(TOKEN_KEY);
+export const setAppToken = (t) => sessionStorage.setItem(TOKEN_KEY, t);
+export const clearAppToken = () => sessionStorage.removeItem(TOKEN_KEY);
 
 http.interceptors.request.use((cfg) => {
   const t = getAppToken();

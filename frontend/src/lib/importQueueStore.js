@@ -36,6 +36,16 @@ const saveQueue = (queue) => {
     // storage full or unavailable: queue just won't survive a refresh
   }
 };
+
+// Used on logout (from outside the provider, which unmounts right away) so a leftover queue from one
+// account never resumes and submits/polls using the next account's session in the same tab.
+export const clearImportQueueStorage = () => {
+  try {
+    sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+};
 const POLL_MS = 1200;
 
 const ImportQueueContext = createContext(null);
