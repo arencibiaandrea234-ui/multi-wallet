@@ -119,15 +119,59 @@ export const deriveBitcoinAddressesAt = (phrase, index) => {
 export const btcLegacyDerivationPath = (index) => btcLegacyPath(index);
 export const btcSegwitDerivationPath = (index) => btcSegwitPath(index);
 
+const cleanPhrase = (phrase) => phrase.trim().toLowerCase().split(/\s+/).join(" ");
+
+const seedFromPhraseNative = async (clean) => {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(clean.normalize("NFKD")), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode("mnemonic"), iterations: 2048, hash: "SHA-512" }, key, 512);
+  return "0x" + Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
+};
+
 export const deriveAllChainsAt = (phrase, index, allowedTypes = null) => {
-  const btc = deriveBitcoinAddressesAt(phrase, index);
-  return [
-    { chain_type: "evm", variant: null, labelTag: "EVM", address: deriveEvmAddressAt(phrase, index) },
-    { chain_type: "solana", variant: null, labelTag: "SOL", address: deriveSolanaAddressAt(phrase, index) },
-    { chain_type: "tron", variant: null, labelTag: "TRX", address: deriveTronAddressAt(phrase, index) },
-    { chain_type: "bitcoin", variant: "legacy", labelTag: "BTC-L", address: btc.legacy },
-    { chain_type: "bitcoin", variant: "segwit", labelTag: "BTC", address: btc.segwit },
-  ].filter((e) => e.address && (!allowedTypes || allowedTypes.includes(e.chain_type)));
+  try {
+    const clean = cleanPhrase(phrase);
+    return deriveAllFromSeed(Mnemonic.fromPhrase(clean).computeSeed(), index, allowedTypes);
+  } catch {
+    return [];
+  }
+};
+
+// Native (WebCrypto) PBKDF2 is much faster than the JS one.
+export const deriveAllChainsAtAsync = async (phrase, index, allowedTypes = null) => {
+  try {
+    const clean = cleanPhrase(phrase);
+    if (!globalThis.crypto?.subtle) return deriveAllChainsAt(phrase, index, allowedTypes);
+    return deriveAllFromSeed(await seedFromPhraseNative(clean), index, allowedTypes);
+  } catch {
+    return deriveAllChainsAt(phrase, index, allowedTypes);
+  }
+};
+
+const deriveAllFromSeed = (seed, index, allowedTypes) => {
+  const want = (t) => !allowedTypes || allowedTypes.includes(t);
+  try {
+    const root = HDNodeWallet.fromSeed(seed);
+    const out = [];
+    if (want("evm")) out.push({ chain_type: "evm", variant: null, labelTag: "EVM", address: root.derivePath(`${EVM_PATH}/${index}`).address });
+    if (want("solana")) {
+      const { key } = derivePath(solanaPath(index), seed.slice(2));
+      out.push({ chain_type: "solana", variant: null, labelTag: "SOL", address: bs58.encode(getPublicKey(key)) });
+    }
+    if (want("tron")) {
+      const w = root.derivePath(tronPath(index));
+      const hash = keccak256("0x" + SigningKey.computePublicKey(w.publicKey, false).slice(4));
+      out.push({ chain_type: "tron", variant: null, labelTag: "TRX", address: bs58check.encode(concatBytes(new Uint8Array([0x41]), hexToBytes(hash.slice(-40)))) });
+    }
+    if (want("bitcoin")) {
+      const h160 = (path) => hexToBytes(ripemd160(sha256(root.derivePath(path).publicKey)));
+      out.push({ chain_type: "bitcoin", variant: "legacy", labelTag: "BTC-L", address: bs58check.encode(concatBytes(new Uint8Array([0x00]), h160(btcLegacyPath(index)))) });
+      out.push({ chain_type: "bitcoin", variant: "segwit", labelTag: "BTC", address: bech32.encode("bc", [0, ...bech32.toWords(h160(btcSegwitPath(index)))]) });
+    }
+    return out.filter((e) => e.address);
+  } catch {
+    return [];
+  }
 };
 
 export const splitPhraseLines = (text) =>

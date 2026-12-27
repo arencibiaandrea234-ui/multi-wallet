@@ -2,7 +2,8 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errMsg } from "@/lib/api";
-import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { deriveBatch } from "@/lib/deriveBatch";
+import { isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { useAuth } from "@/components/AuthGate";
 
 const ALLOWED_TYPES_BY_SCOPE = { btc_eth: ["evm", "bitcoin"] };
@@ -113,14 +114,16 @@ export function ImportQueueProvider({ children }) {
     const toProcess = valid.slice(0, MAX_WALLETS);
     const batchTag = new Date().toISOString().slice(5, 16).replace("T", " ");
     const entries = [];
-    for (let i = 0; i < toProcess.length; i++) {
-      const phrase = toProcess[i].phrase;
-      const lineNumber = toProcess[i].lineNumber;
-      for (const e of deriveAllChainsAt(phrase, 0, allowedTypes)) entries.push({ ...e, phrase, lineNumber });
-      if (i % 40 === 0) {
-        updateQueueItem(item.id, { progress: { label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 } });
-        await yieldToEventLoop();
-      }
+    const CHUNK = 120;
+    for (let i = 0; i < toProcess.length; i += CHUNK) {
+      const chunk = toProcess.slice(i, i + CHUNK);
+      const results = await deriveBatch(chunk.map((c) => c.phrase), allowedTypes);
+      results.forEach((list, k) => {
+        for (const e of list) entries.push({ ...e, phrase: chunk[k].phrase, lineNumber: chunk[k].lineNumber });
+      });
+      const done = Math.min(i + CHUNK, toProcess.length);
+      updateQueueItem(item.id, { progress: { label: `Derivando ${done} de ${toProcess.length}…`, pct: (done / toProcess.length) * 100 } });
+      await yieldToEventLoop();
     }
     updateQueueItem(item.id, { status: "importing", progress: { label: `Enviando ${entries.length} carteiras…`, pct: 100 } });
     let job_id, queued, duplicates, invalidCount;
