@@ -38,7 +38,7 @@ export const api = {
   createWallet: (body) => http.post("/wallets", body).then((r) => r.data),
   updateWallet: (id, body) => http.patch(`/wallets/${id}`, body).then((r) => r.data),
   deleteWallet: (id) => http.delete(`/wallets/${id}`),
-  clearWallets: () => http.delete("/wallets").then((r) => r.data),
+  clearWallets: () => http.delete("/wallets", { timeout: 180000 }).then((r) => r.data),
   wallets: (params) => http.get("/wallets", { params }).then((r) => r.data),
   wallet: (id) => http.get(`/wallets/${id}`).then((r) => r.data),
   assets: (id, refresh = false) => http.get(`/wallets/${id}/assets`, { params: { refresh } }).then((r) => r.data),

@@ -353,7 +353,7 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
 
     async def on_chunk(result: dict):
         now_iso = datetime.now(timezone.utc).isoformat()
-        wallet_ops, cache_ops = [], []
+        wallet_ops, cache_ops, discard_ids = [], [], []
         for addr, r in result.items():
             w = by_addr[addr]
             if r.get("error"):
@@ -362,7 +362,7 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
             else:
                 errored.discard(addr)
                 total = round(sum(t["value_usd"] or 0 for t in r["tokens"]), 2)
-                if r["tokens"]:  # empty wallets need no cached asset list (the modal fetches live when there is none)
+                if total > 0:
                     payload = {
                         "tokens": r["tokens"],
                         "partial_errors": r["partial_errors"],
@@ -370,15 +370,19 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
                         "unpriced_count": sum(1 for t in r["tokens"] if t["value_usd"] is None),
                     }
                     cache_ops.append(UpdateOne({"wallet_id": w["id"]}, {"$set": {"wallet_id": w["id"], "fetched_at": now_iso, "payload": payload}}, upsert=True))
-                wallet_ops.append(UpdateOne({"id": w["id"]}, {"$set": {"balance_usd": total, "balance_checked_at": now_iso, "balance_error": None}}))
-                if total > 0:
+                    wallet_ops.append(UpdateOne({"id": w["id"]}, {"$set": {"balance_usd": total, "balance_checked_at": now_iso, "balance_error": None}}))
                     state["with_balance"] += 1
+                else:  # zero balance after a clean check: discard it instead of keeping dead weight in the db
+                    discard_ids.append(w["id"])
             if not state["retrying"]:
                 state["processed"] += 1
         if cache_ops:
             await db.asset_cache.bulk_write(cache_ops, ordered=False)
         if wallet_ops:
             await db.wallets.bulk_write(wallet_ops, ordered=False)
+        if discard_ids:
+            await db.wallets.delete_many({"id": {"$in": discard_ids}})
+            await db.asset_cache.delete_many({"wallet_id": {"$in": discard_ids}})
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"processed": state["processed"], "with_balance": state["with_balance"]}})
 
     async def on_single(addr, res):
@@ -598,15 +602,21 @@ async def rescan_wallets(request: Request):
     return {"job_id": job_id, "queued": len(wallets)}
 
 
+async def _purge_asset_cache(wallet_ids: List[str]) -> None:
+    for i in range(0, len(wallet_ids), 5000):
+        await db.asset_cache.delete_many({"wallet_id": {"$in": wallet_ids[i:i + 5000]}})
+
+
 @api_router.delete("/wallets", status_code=200)
 async def clear_wallets(request: Request):
     owner_id = request.state.principal["user_id"]
-    wallet_ids = [w["id"] async for w in db.wallets.find({"owner_id": owner_id}, {"id": 1})]
+    # collect ids first (needed to purge their cache), then delete wallets right away so the button responds fast even with a huge backlog
+    wallet_ids = [w["id"] async for w in db.wallets.find({"owner_id": owner_id}, {"_id": 0, "id": 1}).batch_size(5000)]
     res = await db.wallets.delete_many({"owner_id": owner_id})
-    for i in range(0, len(wallet_ids), 5000):
-        await db.asset_cache.delete_many({"wallet_id": {"$in": wallet_ids[i:i + 5000]}})
     await db.import_jobs.delete_many({"owner_id": owner_id})
     _portfolio_cache.pop(owner_id, None)
+    if wallet_ids:
+        asyncio.create_task(_purge_asset_cache(wallet_ids))  # cache cleanup can trail behind, nothing reads it for a gone owner
     return {"deleted": res.deleted_count}
 
 
