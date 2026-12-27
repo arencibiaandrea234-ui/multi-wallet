@@ -302,7 +302,7 @@ _job_pause_events: dict[str, asyncio.Event] = {}
 _owner_scan_locks: dict[str, asyncio.Lock] = {}  # balance checks run one job at a time per account (FIFO)
 
 
-async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id: str) -> None:
+async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id: str, done_offset: int = 0, with_balance: int = 0) -> None:
     by_addr = {w["address"]: w for w in wallets}
     evm_sol_items = [{"address": w["address"], "networks": w["networks"]} for w in wallets if w["chain_type"] in ("evm", "solana")]
     tron_addrs = [w["address"] for w in wallets if w["chain_type"] == "tron"]
@@ -316,13 +316,13 @@ async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id
             if not await db.import_jobs.find_one({"id": job_id}, {"_id": 1}):
                 return
             await db.import_jobs.update_one({"id": job_id}, {"$set": {"waiting": False}})
-            await _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event)
+            await _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, done_offset, with_balance)
     finally:
         _job_pause_events.pop(job_id, None)
 
 
-async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event) -> None:
-    state = {"processed": 0, "with_balance": 0}
+async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, done_offset=0, with_balance=0) -> None:
+    state = {"processed": done_offset, "with_balance": with_balance}
 
     async def on_chunk(result: dict):
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -449,17 +449,21 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
         cursor = db.wallets.find({"owner_id": owner_id, "address_key": {"$in": [d["address_key"] for d in to_insert]}}, {"_id": 0})
         async for d in cursor:
             existing_keys.add(d["address_key"])
-            if d.get("balance_checked_at") is None:
+            if d.get("balance_checked_at") is None and d.get("scan_job_id") not in _job_pause_events:
                 pending.append(d)  # imported before but never checked (e.g. interrupted job): scan it now
     fresh = [d for d in to_insert if d["address_key"] not in existing_keys]
     duplicates += len(to_insert) - len(fresh) - len(pending)
+    job_id = str(uuid.uuid4())
+    for d in fresh:
+        d["scan_job_id"] = job_id
     if not fresh and not to_insert:
         raise HTTPException(422, "Nenhum endereço válido para importar.")
     to_scan = fresh + pending
     api_key = await _resolve_alchemy_key(principal) if to_scan else None
     if fresh:
         await db.wallets.insert_many([dict(d) for d in fresh])
-    job_id = str(uuid.uuid4())
+    if pending:
+        await db.wallets.update_many({"owner_id": owner_id, "id": {"$in": [d["id"] for d in pending]}}, {"$set": {"scan_job_id": job_id}})
     await db.import_jobs.insert_one({
         "id": job_id,
         "owner_id": owner_id,
@@ -514,11 +518,16 @@ async def resume_import_job(job_id: str, request: Request):
 async def rescan_wallets(request: Request):
     principal = request.state.principal
     owner_id = principal["user_id"]
-    wallets = await db.wallets.find({"owner_id": owner_id}, {"_id": 0, "address_key": 0}).to_list(length=None)
+    # wallets never checked (e.g. interrupted imports) come first; if none, re-check everything
+    query = {"owner_id": owner_id, "balance_checked_at": None, "scan_job_id": {"$nin": list(_job_pause_events)}}
+    wallets = await db.wallets.find(query, {"_id": 0, "address_key": 0}).to_list(length=None)
+    if not wallets:
+        wallets = await db.wallets.find({"owner_id": owner_id}, {"_id": 0, "address_key": 0}).to_list(length=None)
     if not wallets:
         raise HTTPException(422, "Nenhuma carteira cadastrada.")
     api_key = await _resolve_alchemy_key(principal)
     job_id = str(uuid.uuid4())
+    await db.wallets.update_many({"owner_id": owner_id, "id": {"$in": [w["id"] for w in wallets]}}, {"$set": {"scan_job_id": job_id}})
     await db.import_jobs.insert_one({
         "id": job_id, "owner_id": owner_id, "total": len(wallets), "processed": 0, "with_balance": 0,
         "duplicates": 0, "invalid": 0, "status": "running", "waiting": True, "paused": False, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -850,6 +859,26 @@ logging.basicConfig(
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
+async def _resume_scan_jobs() -> None:
+    # jobs interrupted by a restart pick up where they stopped (only wallets still unchecked), oldest first
+    try:
+        jobs = await db.import_jobs.find({"status": "running"}, {"_id": 0}).sort("created_at", ASCENDING).to_list(None)
+        for job in jobs:
+            wallets = await db.wallets.find({"scan_job_id": job["id"], "balance_checked_at": None}, {"_id": 0, "address_key": 0}).to_list(None)
+            owner = job["owner_id"]
+            principal = {"user_id": owner, "settings_doc_id": SETTINGS_ID if owner == "admin" else f"user:{owner}"}
+            try:
+                api_key = await _resolve_alchemy_key(principal) if wallets else None
+            except HTTPException:
+                api_key = None
+            if not wallets or not api_key:
+                await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"status": "done" if not wallets else "error", "waiting": False}})
+                continue
+            asyncio.create_task(_run_scan_job(job["id"], wallets, api_key, owner, job.get("total", len(wallets)) - len(wallets), job.get("with_balance", 0)))
+    except Exception:
+        logger.exception("could not resume scan jobs")
+
+
 @app.on_event("startup")
 async def start_index_build():
     with suppress(Exception):
@@ -860,8 +889,7 @@ async def start_index_build():
     # wallets/jobs created before owner_id existed belong to the original (admin) account
     await db.wallets.update_many({"owner_id": {"$exists": False}}, {"$set": {"owner_id": "admin"}})
     await db.import_jobs.update_many({"owner_id": {"$exists": False}}, {"$set": {"owner_id": "admin"}})
-    # jobs left "running" from before a restart have no task behind them anymore
-    await db.import_jobs.update_many({"status": "running"}, {"$set": {"status": "error"}})
+    asyncio.create_task(_resume_scan_jobs())
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
