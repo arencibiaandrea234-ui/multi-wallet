@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, errMsg } from "@/lib/api";
 import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
-import { MAX_QUEUE_ACTIVE, MAX_WALLETS, PAUSE_SECONDS, useImportQueue } from "@/lib/importQueueStore";
+import { MAX_WALLETS, PAUSE_SECONDS, useImportQueue } from "@/lib/importQueueStore";
 
 const POLL_MS = 1200;
 
@@ -287,7 +287,7 @@ export default function ImportSeed() {
         <TabsContent value="bulk" className="mt-6">
           <form onSubmit={submitBulk} className="space-y-6">
             <div className="space-y-2">
-              <Label>Até {MAX_QUEUE_ACTIVE} arquivos .txt (uma frase de 12 palavras por linha, cada um)</Label>
+              <Label>Arquivos .txt (uma frase de 12 palavras por linha, cada um)</Label>
               <input ref={fileRef} type="file" accept=".txt" multiple onChange={onFiles} className="hidden" data-testid="import-seed-file-input" />
               <Button type="button" variant="outline" className="w-full rounded-full gap-2" onClick={() => fileRef.current?.click()} data-testid="import-seed-file-button">
                 <Upload className="h-4 w-4" /> Carregar arquivos .txt
@@ -321,7 +321,7 @@ export default function ImportSeed() {
                 {overCap ? ` · só as primeiras ${MAX_WALLETS.toLocaleString("pt-BR")} serão importadas` : ""}
               </p>
             </div>
-            <Button type="submit" className="w-full rounded-full" data-testid="import-bulk-submit-button" disabled={validPhrases.length === 0 || activeQueueCount >= MAX_QUEUE_ACTIVE}>
+            <Button type="submit" className="w-full rounded-full" data-testid="import-bulk-submit-button" disabled={validPhrases.length === 0}>
               Adicionar {Math.min(validPhrases.length, MAX_WALLETS)} frases à fila
             </Button>
           </form>
@@ -330,7 +330,7 @@ export default function ImportSeed() {
             <div className="mt-8 space-y-3" data-testid="import-queue">
               <div className="flex items-center justify-between">
                 <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
-                  Fila de importação ({activeQueueCount}/{MAX_QUEUE_ACTIVE} ativos)
+                  Fila de importação ({activeQueueCount} ativos)
                 </p>
                 <button type="button" onClick={clearFinishedFromQueue} data-testid="import-queue-clear-finished" className="text-xs text-muted-foreground transition-colors hover:text-foreground">
                   Limpar concluídos

@@ -112,3 +112,8 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - Corrigido: uma resposta de rede inválida/corrompida do TRON ou do Bitcoin não derruba mais a importação inteira (erro isolado por endereço, vira "balance_error" só naquele, o resto continua).
 - Corrigido: se o servidor reiniciar com uma importação em andamento, ela não fica mais "rodando" para sempre — vira "erro" automaticamente, e o usuário pode clicar em "Verificar saldos" para refazer.
 - INVESTIGADO: o agente de testes encontrou 3 chamadas de "Limpar carteiras" (apagar tudo) vindas do navegador durante os testes, que zeraram a base (0 carteiras hoje). Não foi o agente de testes nem eu — avisamos o usuário para confirmar se foi ele mesmo.
+
+### 2026-12-27 — Removido limite de 10 arquivos simultâneos na fila + ajuste das 10 redes
+- Usuário confirmou que a conta Alchemy está ativa com as 10 redes habilitadas (7 EVM + Solana + TRON + Bitcoin); testado com saldo EVM real funcionando (chave termina em 3YAE, salva via /settings, tem prioridade sobre a chave da plataforma).
+- Removido `MAX_QUEUE_ACTIVE` (antes 10): agora não há limite de quantos arquivos .txt podem ser adicionados à fila de importação ao mesmo tempo — eles continuam sendo processados um de cada vez, com a pausa de 45s entre eles, só a trava de "10 ativos" foi retirada.
+- Redução de redes EVM: mantidas só Ethereum, BNB Smart Chain, Polygon, Base, Arbitrum, Optimism, Avalanche (removidas Soneium, Ink, Zora, World Chain, Unichain, Monad, Berachain, HyperEVM, Scroll, Linea, zkSync, Celo, Gnosis); migração aplicada também nas carteiras EVM já existentes (733 carteiras tiveram a lista de redes reduzida de 20 para 7, para economizar créditos da Alchemy nos próximos "Verificar saldos").

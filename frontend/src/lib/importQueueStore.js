@@ -6,7 +6,6 @@ import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnem
 import { saveAddressPhrases } from "@/lib/seedSession";
 
 export const MAX_WALLETS = 8000;
-export const MAX_QUEUE_ACTIVE = 10;
 export const PAUSE_SECONDS = 45;
 const POLL_MS = 1200;
 
@@ -145,10 +144,6 @@ export function ImportQueueProvider({ children }) {
   };
 
   const addToQueue = (name, text) => {
-    if (activeCountRef.current >= MAX_QUEUE_ACTIVE) {
-      toast.error(`Limite de ${MAX_QUEUE_ACTIVE} arquivos na fila ao mesmo tempo. Espere algum terminar para adicionar mais.`);
-      return;
-    }
     activeCountRef.current += 1;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const newItem = { id, name, text, status: "queued", progress: null, result: null, error: null };
