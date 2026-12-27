@@ -1,0 +1,36 @@
+{
+  "summary": "Frontend retest of the same-tab account-switch race from iteration_23. The fix as shipped had a regression that broke every import. Because the preview runs as a dev build (yarn start) under React.StrictMode, the new unmount cleanup (`useEffect(() => () => { cancelledRef.current = true }, [])`) ran during StrictMode's simulated mount->cleanup->mount. Refs survive that cycle, so cancelledRef stayed true from the start. runQueue broke out immediately: queued items sat in 'Na fila' for 30+ s and no POST /bulk-import was sent. The claimed Web Lock release also didn't work. bgTimer.releaseTabAlive only calls AbortController.abort(), which cancels a pending lock request but not a lock that has already been granted. The lock was never released, either on logout or when the queue reached 0 active items (confirmed with a probe lock in the browser). I applied two small fixes, listed below. After them, every requested check passes: (a) no bulk-import with bitcoin's token after the switch, (b) no import-jobs polling, (c) bitcoin has no leftover queue, toast, running indicator or seed map, the normal flow works, and the lock is released after logout and after the queue finishes. The only console error is the expected 503 (no Alchemy key).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ImportQueueProvider (importQueueStore.js)", "issue": "REGRESSION (fixed by testing agent). Under React.StrictMode, the cleanup-only effect set cancelledRef=true on mount and nothing reset it. Every import stayed 'Na fila' forever and bulkImport was never called. Production builds don't double-invoke effects, but this would still break on any StrictMode or dev build, including this preview.", "selector": "import-queue-item-0-status", "priority": "CRITICAL"},
+      {"component": "bgTimer.releaseTabAlive", "issue": "FIXED by testing agent. The Web Lock 'import-queue-keep-alive' was never released, either on logout or when activeQueueCount reached 0. abort() has no effect on a lock that has already been granted, and the callback returned a promise that never settles.", "selector": "navigator.locks", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "passed_tests": [
+    "Race (after fixes): testfull submits 1500 phrases, logout 300 ms later while 'Derivando frases…', immediate login as bitcoin, wait 25 s. The only API calls after the switch were POST /auth/logout (testfull token), POST /auth/login and GET /auth/me (bitcoin token). There were 0 bulk-import and 0 import-jobs requests.",
+    "bitcoin after the switch: sessionStorage import_queue_v1 = [], no seed-map key, the import-queue element is absent, 0 toasts, no import-running-indicator",
+    "Normal flow (bitcoin, 3-5 phrases): 'Derivando frases… / Lendo frases…', then 1 POST bulk-import, then 'Erro: Configure sua chave Alchemy...' as expected",
+    "Web Lock: held while importing; navigator.locks.query().held = [] after the item finished and [] about 500 ms after logging out mid-import",
+    "Console: only the expected 503 from bulk-import (no Alchemy key)"
+  ],
+  "test_report_links": [],
+  "action_items": [
+    "Review and keep the two fixes. importQueueStore.js: `useEffect(() => { cancelledRef.current = false; return () => { cancelledRef.current = true; releaseTabAlive(); }; }, [])`. bgTimer.js: keepTabAlive stores the resolver of the lock callback's promise and releaseTabAlive calls it.",
+    "Optional, more robust: mount `<ImportQueueProvider key={username}>` and/or use a per-mount epoch, so a stale loop from an older mount can never pass the check after a fast remount."
+  ],
+  "critical_code_review_comments": [
+    "Refs survive StrictMode's simulated unmount. A cleanup that sets a ref flag must have a matching reset in the effect body.",
+    "Not verified directly: cancellation while api.bulkImport is in flight (the logout landed during derivation in every run). The code path (cancel check after the await) looks correct.",
+    "The cancel flag is per provider instance. A loop from the old instance checks the old ref, which stays true, so this is correct for logout/login because AuthGate unmounts the provider."
+  ],
+  "updated_files": ["/app/frontend/src/lib/importQueueStore.js", "/app/frontend/src/lib/bgTimer.js"],
+  "success_rate": {"backend": "N/A", "frontend": "100% after the testing agent's fixes (0% for normal import flow and lock release as shipped)"},
+  "seed_data_creation": "None. Every bulk-import returned 503 (no Alchemy key), so nothing was persisted.",
+  "test_credentials": "testfull/Testpass123! (temporary) and bitcoin/Ads102030@@",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "/tmp/phrases.txt has 1499 valid mnemonics. The bulk UI requires clicking import-tab-bulk first. Check the lock with navigator.locks.query().held. The testfull account can now be deleted."
+}

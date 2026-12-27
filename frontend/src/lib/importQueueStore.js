@@ -74,7 +74,12 @@ export function ImportQueueProvider({ children }) {
   // The provider unmounts the instant AuthGate logs out, but any derive/submit/poll loop already in
   // flight is a plain async function with no cancellation of its own — without this flag it would keep
   // running and send its next request (bulkImport, importJobs poll) with whichever account logs in next.
-  useEffect(() => () => { cancelledRef.current = true; releaseTabAlive(); }, []);
+  // Reset on (re)mount: React StrictMode (dev) runs mount -> cleanup -> mount, and refs survive that
+  // cycle, so without this the flag stayed true forever and no queued item ever started.
+  useEffect(() => {
+    cancelledRef.current = false;
+    return () => { cancelledRef.current = true; releaseTabAlive(); };
+  }, []);
   useEffect(() => {
     const t = setTimeout(() => saveQueue(queue), 800);
     return () => clearTimeout(t);

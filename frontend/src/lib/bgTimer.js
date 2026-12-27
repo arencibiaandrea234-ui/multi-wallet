@@ -39,16 +39,25 @@ export function sleep(ms) {
 // Chrome can fully freeze a background/minimized tab after a while, which stalls the import
 // queue (no new file gets derived or submitted) until the user clicks back into it. Holding a Web
 // Lock keeps the tab out of that freezing policy, so the queue keeps moving without needing focus.
+// An AbortSignal only cancels a lock request that is still pending; once granted, the lock is held until
+// the callback's promise settles — so we keep its resolver and settle it on release.
 let keepAliveAbort = null;
+let keepAliveRelease = null;
 export function keepTabAlive() {
   if (keepAliveAbort || !("locks" in navigator)) return;
   keepAliveAbort = new AbortController();
-  navigator.locks.request("import-queue-keep-alive", { signal: keepAliveAbort.signal }, () => new Promise(() => {})).catch(() => {});
+  navigator.locks
+    .request("import-queue-keep-alive", { signal: keepAliveAbort.signal }, () => new Promise((resolve) => { keepAliveRelease = resolve; }))
+    .catch(() => {});
 }
 export function releaseTabAlive() {
   if (keepAliveAbort) {
     keepAliveAbort.abort();
     keepAliveAbort = null;
+  }
+  if (keepAliveRelease) {
+    keepAliveRelease();
+    keepAliveRelease = null;
   }
 }
 
