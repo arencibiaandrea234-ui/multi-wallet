@@ -1,4 +1,6 @@
 import asyncio
+import time
+from contextlib import asynccontextmanager
 import os
 import random
 import re
@@ -100,6 +102,33 @@ def detect_chain_type(address: str) -> str | None:
     return None
 
 
+_client: httpx.AsyncClient | None = None
+_cooldown_until = 0.0  # shared by every request: after a 429 everybody backs off together
+
+
+def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=25, limits=httpx.Limits(max_connections=80, max_keepalive_connections=40, keepalive_expiry=60))
+    return _client
+
+
+@asynccontextmanager
+async def _shared(*_args, **_kwargs):
+    yield _get_client()
+
+
+async def _wait_cooldown() -> None:
+    delay = _cooldown_until - time.monotonic()
+    if delay > 0:
+        await asyncio.sleep(delay + random.random() * 0.5)
+
+
+def _start_cooldown(seconds: float) -> None:
+    global _cooldown_until
+    _cooldown_until = max(_cooldown_until, time.monotonic() + seconds)
+
+
 async def test_api_key(api_key: str) -> None:
     url = f"https://eth-mainnet.g.alchemy.com/v2/{api_key}"
     payload = {"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}
@@ -115,20 +144,28 @@ async def test_api_key(api_key: str) -> None:
 
 
 async def _request(method: str, url: str, *, json=None):
-    for attempt in range(3):
+    attempts = 6
+    for attempt in range(attempts):
+        await _wait_cooldown()
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.request(method, url, json=json)
+            resp = await _get_client().request(method, url, json=json)
         except httpx.RequestError:
-            if attempt == 2:
+            if attempt == attempts - 1:
                 raise AlchemyError("Alchemy indisponível no momento. Tente novamente.")
-            await asyncio.sleep(1 + random.random())
+            await asyncio.sleep(min(20, 1.5 * 2**attempt) * (0.5 + random.random()))
             continue
         if resp.status_code in (401, 403):
             raise AlchemyError("A chave da Alchemy foi recusada. Verifique a chave configurada.", 502)
         if resp.status_code == 429 or resp.status_code >= 500:
-            if attempt < 2:
-                await asyncio.sleep(2**attempt + random.random())
+            if resp.status_code == 429:
+                try:
+                    wait = float(resp.headers.get("retry-after", 0))
+                except ValueError:
+                    wait = 0
+                _start_cooldown(max(wait, min(30, 1.5 * 2**attempt)))
+            if attempt < attempts - 1:
+                if resp.status_code != 429:
+                    await asyncio.sleep(min(20, 1.5 * 2**attempt) * (0.5 + random.random()))
                 continue
             raise AlchemyError("Limite de consultas da Alchemy atingido. Tente em instantes.", 429 if resp.status_code == 429 else 502)
         if resp.status_code >= 400:
@@ -208,7 +245,7 @@ def _chunk_by_network_budget(items: list[dict], max_addresses: int = 3, max_netw
     return chunks
 
 
-async def fetch_assets_bulk(items: list[dict], api_key: str, on_chunk=None, concurrency: int = 5, pause_event: asyncio.Event | None = None) -> None:
+async def fetch_assets_bulk(items: list[dict], api_key: str, on_chunk=None, concurrency: int = 10, pause_event: asyncio.Event | None = None) -> None:
     url = f"{HOST}/data/v1/{api_key}/assets/tokens/by-address"
     sem = asyncio.Semaphore(concurrency)
     chunks = _chunk_by_network_budget(items)
@@ -369,7 +406,7 @@ def _tron_trigger_param(address: str) -> str:
 
 async def fetch_tron_balance(address: str, api_key: str, trx_price: Decimal | None = None) -> dict:
     base_url = f"https://tron-mainnet.g.alchemy.com/v2/{api_key}"
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with _shared() as client:
         try:
             acc_resp = await client.post(f"{base_url}/wallet/getaccount", json={"address": address, "visible": True})
         except httpx.RequestError:
@@ -416,7 +453,7 @@ async def fetch_tron_balance(address: str, api_key: str, trx_price: Decimal | No
     return {"tokens": tokens, "partial_errors": [], "error": None}
 
 
-async def fetch_tron_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 5, pause_event: asyncio.Event | None = None) -> None:
+async def fetch_tron_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 8, pause_event: asyncio.Event | None = None) -> None:
     prices = await _fetch_prices_by_symbol(["TRX"], api_key)
     trx_price = prices.get("TRX")
     sem = asyncio.Semaphore(concurrency)
@@ -445,7 +482,7 @@ async def _fetch_btc_balances_batch(addresses: list[str]) -> dict[str, int] | No
     # One request covers up to BTC_BATCH_SIZE addresses instead of one request per address.
     url = "https://blockchain.info/balance?active=" + "|".join(addresses) + "&cors=true"
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with _shared() as client:
             r = await client.get(url)
         if r.status_code != 200:
             return None
@@ -461,7 +498,7 @@ async def _fetch_btc_balances_batch(addresses: list[str]) -> dict[str, int] | No
 
 async def fetch_bitcoin_balance(address: str, api_key: str, btc_price: Decimal | None = None, providers: list[str] | None = None) -> dict:
     data = None
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with _shared() as client:
         for attempt in range(2):
             for base_url in providers or BTC_PUBLIC_APIS:
                 try:
@@ -506,7 +543,7 @@ def _btc_token_from_raw(raw: int, btc_price: Decimal | None) -> dict:
     }
 
 
-async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 3, pause_event: asyncio.Event | None = None) -> None:
+async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 3, pause_event: asyncio.Event | None = None, on_batch=None) -> None:
     # First try batching through blockchain.info (1 call covers up to BTC_BATCH_SIZE addresses).
     # Addresses it couldn't resolve fall back to the per-address esplora lookup (blockstream/mempool, with retry).
     prices = await _fetch_prices_by_symbol(["BTC"], api_key)
@@ -523,10 +560,16 @@ async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_res
         if result is None:
             fallback.extend(batch)
             return
+        out = {}
         for addr in batch:
             raw = result.get(addr, 0)
             tokens = [_btc_token_from_raw(raw, btc_price)] if raw > 0 else []
-            await on_result(addr, {"tokens": tokens, "partial_errors": [], "error": None})
+            out[addr] = {"tokens": tokens, "partial_errors": [], "error": None}
+        if on_batch:
+            await on_batch(out)
+        else:
+            for addr, res in out.items():
+                await on_result(addr, res)
 
     await asyncio.gather(*(run_batch(b) for b in batches))
 

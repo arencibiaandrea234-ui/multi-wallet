@@ -132,6 +132,15 @@ export default function ImportSeed() {
   const [bulkText, setBulkText] = useState("");
   const [reveal2, setReveal2] = useState(false);
   const { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, clearAllQueue, togglePauseItem } = useImportQueue();
+  const visibleQueue = useMemo(() => {
+    const isFin = (it) => it.status === "done" || it.status === "error";
+    const finishedIds = new Set(queue.filter(isFin).slice(-5).map((it) => it.id));
+    const activeIds = new Set(queue.filter((it) => !isFin(it)).slice(0, 30).map((it) => it.id));
+    const rows = [];
+    queue.forEach((item, idx) => { if (finishedIds.has(item.id) || activeIds.has(item.id)) rows.push({ item, idx }); });
+    const fin = queue.filter(isFin).length;
+    return { rows, hiddenFinished: fin - finishedIds.size, hiddenActive: queue.length - fin - activeIds.size };
+  }, [queue]);
   const clearAll = () => {
     if (activeQueueCount > 0 && !window.confirm(`Ainda há ${activeQueueCount} arquivo(s) na fila ou em andamento. Remover todos da lista?`)) return;
     clearAllQueue();
@@ -357,9 +366,15 @@ export default function ImportSeed() {
                   </button>
                 </div>
               </div>
-              {queue.map((item, idx) => (
+              {visibleQueue.hiddenFinished > 0 && (
+                <p className="text-xs text-muted-foreground" data-testid="import-queue-hidden-finished">{visibleQueue.hiddenFinished} concluídos/com erro ocultos</p>
+              )}
+              {visibleQueue.rows.map(({ item, idx }) => (
                 <QueueItemRow key={item.id} item={item} index={idx} onRemove={removeFromQueue} onTogglePause={togglePauseItem} />
               ))}
+              {visibleQueue.hiddenActive > 0 && (
+                <p className="text-xs text-muted-foreground" data-testid="import-queue-hidden-active">+ {visibleQueue.hiddenActive} aguardando na fila (continuam rodando)</p>
+              )}
               {pauseSecondsLeft !== null && (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="import-queue-pause">
                   <Clock className="h-3.5 w-3.5" /> Pausando {pauseSecondsLeft}s antes do próximo arquivo da fila…

@@ -45,6 +45,7 @@ export const api = {
   transfers: (id, params) => http.get(`/wallets/${id}/transfers`, { params }).then((r) => r.data),
   bulkImport: (addresses) => http.post("/wallets/bulk-import", { addresses }).then((r) => r.data),
   rescan: () => http.post("/wallets/rescan").then((r) => r.data),
+  importJobs: (ids) => http.get("/import-jobs", { params: { ids: ids.join(",") } }).then((r) => r.data),
   importJob: (id) => http.get(`/import-jobs/${id}`).then((r) => r.data),
   pauseImportJob: (id) => http.post(`/import-jobs/${id}/pause`).then((r) => r.data),
   resumeImportJob: (id) => http.post(`/import-jobs/${id}/resume`).then((r) => r.data),

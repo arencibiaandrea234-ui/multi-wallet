@@ -59,22 +59,59 @@ export function ImportQueueProvider({ children }) {
   queueRef.current = queue;
   const runningRef = useRef(false);
   const activeCountRef = useRef(queue.filter((it) => it.status !== "done" && it.status !== "error").length);
-  useEffect(() => saveQueue(queue), [queue]);
+  useEffect(() => {
+    const t = setTimeout(() => saveQueue(queue), 800);
+    return () => clearTimeout(t);
+  }, [queue]);
 
-  const poll = (jobId, onTick) =>
-    new Promise((resolve, reject) => {
-      const tick = async () => {
+  const pollerRef = useRef(false);
+  // One loop for every file being checked: a single batched request per tick instead of one request per file.
+  const startPoller = async () => {
+    if (pollerRef.current) return;
+    pollerRef.current = true;
+    try {
+      while (true) {
+        const checking = queueRef.current.filter((it) => it.status === "checking" && it.progress?.id);
+        if (checking.length === 0) break;
+        const byId = {};
         try {
-          const job = await api.importJob(jobId);
-          onTick(job);
-          if (job.status === "running") sleep(POLL_MS).then(tick);
-          else resolve(job);
-        } catch (err) {
-          reject(err);
+          for (let i = 0; i < checking.length; i += 100) {
+            const jobs = await api.importJobs(checking.slice(i, i + 100).map((it) => it.progress.id));
+            jobs.forEach((j) => { byId[j.id] = j; });
+          }
+        } catch {
+          await sleep(POLL_MS * 3);
+          continue;
         }
-      };
-      tick();
-    });
+        const finished = [];
+        const next = (it) => {
+          if (it.status !== "checking" || !it.progress?.id) return it;
+          const job = byId[it.progress.id];
+          if (!job) return { ...it, status: "error", error: "Importação não encontrada." };
+          if (job.status === "running") return { ...it, progress: job };
+          if (job.status === "done") return { ...it, status: "done", progress: job };
+          return { ...it, status: "error", progress: job, error: "Não foi possível completar a consulta." };
+        };
+        checking.forEach((it) => {
+          const after = next(it);
+          if (after.status !== "checking") finished.push(after);
+        });
+        finished.forEach((it) => { activeCountRef.current = Math.max(0, activeCountRef.current - 1); });
+        setQueue((q) => q.map(next));
+        if (finished.length > 0) {
+          refreshData(true);
+          const ok = finished.filter((it) => it.status === "done");
+          if (ok.length === 1) toast.success(`${ok[0].name}: importação concluída`);
+          else if (ok.length > 1) toast.success(`${ok.length} arquivos concluídos`);
+        } else {
+          refreshData(false);
+        }
+        await sleep(Math.min(5000, POLL_MS + checking.length * 15));
+      }
+    } finally {
+      pollerRef.current = false;
+    }
+  };
 
   const updateQueueItem = (id, patch) => {
     if (patch.status === "done" || patch.status === "error") {
@@ -125,7 +162,7 @@ export function ImportQueueProvider({ children }) {
       updateQueueItem(item.id, { progress: { label: `Derivando ${done} de ${toProcess.length}…`, pct: (done / toProcess.length) * 100 } });
       await yieldToEventLoop();
     }
-    updateQueueItem(item.id, { status: "importing", progress: { label: `Enviando ${entries.length} carteiras…`, pct: 100 } });
+    updateQueueItem(item.id, { status: "importing", text: "", progress: { label: `Enviando ${entries.length} carteiras…`, pct: 100 } });
     let job_id, queued, duplicates, invalidCount;
     try {
       ({ job_id, queued, duplicates, invalid: invalidCount } = await api.bulkImport(
@@ -144,18 +181,12 @@ export function ImportQueueProvider({ children }) {
     const totalInvalid = invalidCount + invalid;
     const totalDup = duplicates + dup;
     const result = { queued, duplicates: totalDup, invalid: totalInvalid };
-    updateQueueItem(item.id, { status: "checking", result, progress: { id: job_id, total: queued, processed: 0, status: queued ? "running" : "done" } });
-    watchJob(item, job_id, queued, result); // not awaited: balance-checking runs on the server, doesn't block the next file's derivation
-  };
-
-  const watchJob = async (item, jobId, queued, result) => {
-    try {
-      const job = queued ? await poll(jobId, (p) => { updateQueueItem(item.id, { progress: p }); refreshData(false); }) : await api.importJob(jobId);
-      updateQueueItem(item.id, { status: "done", progress: job, result });
-      toast.success(`${item.name}: importação concluída`);
-    } catch (err) {
-      updateQueueItem(item.id, { status: "error", error: errMsg(err) });
+    if (!queued) {
+      updateQueueItem(item.id, { status: "done", result, progress: { id: job_id, total: 0, processed: 0, status: "done" } });
+      return;
     }
+    updateQueueItem(item.id, { status: "checking", result, progress: { id: job_id, total: queued, processed: 0, status: "running", waiting: true } });
+    startPoller(); // balance-checking runs on the server and doesn't block the next file's derivation
   };
 
   const runQueue = async () => {
@@ -176,8 +207,7 @@ export function ImportQueueProvider({ children }) {
   useEffect(() => {
     if (resumedRef.current) return;
     resumedRef.current = true;
-    const checking = queueRef.current.filter((it) => it.status === "checking");
-    checking.forEach((it) => watchJob(it, it.progress.id, it.result?.queued ?? it.progress.total, it.result));
+    if (queueRef.current.some((it) => it.status === "checking")) startPoller();
     if (queueRef.current.some((it) => it.status === "queued")) runQueue();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -6,7 +6,7 @@ from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import DuplicateKeyError
 from pymongo.errors import BulkWriteError
-from pymongo import ASCENDING, DESCENDING, IndexModel
+from pymongo import ASCENDING, DESCENDING, IndexModel, UpdateOne
 import os
 import logging
 from pathlib import Path
@@ -44,6 +44,12 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("owner_id", ASCENDING), ("address_key", ASCENDING)], name="owner_address_key", unique=True),
         IndexModel([("balance_usd", DESCENDING), ("id", ASCENDING)], name="balance_desc_id"),
         IndexModel([("owner_id", ASCENDING), ("balance_usd", DESCENDING), ("id", ASCENDING)], name="owner_balance_desc_id"),
+        IndexModel([("owner_id", ASCENDING), ("balance_checked_at", ASCENDING)], name="owner_checked"),
+        IndexModel([("owner_id", ASCENDING), ("created_at", ASCENDING), ("id", ASCENDING)], name="owner_created_id"),
+        IndexModel([("scan_job_id", ASCENDING)], name="scan_job_id", sparse=True),
+    ],
+    "app_sessions": [
+        IndexModel([("token", ASCENDING)], name="token", unique=True),
     ],
     "asset_cache": [
         IndexModel([("wallet_id", ASCENDING)], name="wallet_id", unique=True),
@@ -51,6 +57,7 @@ INDEXES: dict[str, list[IndexModel]] = {
     "import_jobs": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("owner_id", ASCENDING)], name="owner_id"),
+        IndexModel([("status", ASCENDING), ("created_at", ASCENDING)], name="status_created"),
     ],
     "status_checks": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
@@ -162,9 +169,27 @@ async def _seed_secondary_users() -> None:
         })
 
 
+_principal_cache: dict[str, tuple[float, dict]] = {}
+PRINCIPAL_CACHE_SECONDS = 20
+
+
 async def _resolve_principal(token: Optional[str]) -> Optional[dict]:
     if not token:
         return None
+    hit = _principal_cache.get(token)
+    if hit and hit[0] > time.monotonic():
+        return hit[1]
+    principal = await _resolve_principal_uncached(token)
+    if principal:
+        if len(_principal_cache) > 2000:
+            _principal_cache.clear()
+        _principal_cache[token] = (time.monotonic() + PRINCIPAL_CACHE_SECONDS, principal)
+    else:
+        _principal_cache.pop(token, None)
+    return principal
+
+
+async def _resolve_principal_uncached(token: str) -> Optional[dict]:
     sess = await db.app_sessions.find_one({"token": token}, {"_id": 0})
     if not sess or datetime.now(timezone.utc) >= datetime.fromisoformat(sess["expires_at"]):
         return None
@@ -327,27 +352,29 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
 
     async def on_chunk(result: dict):
         now_iso = datetime.now(timezone.utc).isoformat()
+        wallet_ops, cache_ops = [], []
         for addr, r in result.items():
             w = by_addr[addr]
             if r.get("error"):
-                await db.wallets.update_one({"id": w["id"]}, {"$set": {"balance_checked_at": now_iso, "balance_error": r["error"]}})
+                wallet_ops.append(UpdateOne({"id": w["id"]}, {"$set": {"balance_checked_at": now_iso, "balance_error": r["error"]}}))
             else:
                 total = round(sum(t["value_usd"] or 0 for t in r["tokens"]), 2)
-                payload = {
-                    "tokens": r["tokens"],
-                    "partial_errors": r["partial_errors"],
-                    "total_usd": total,
-                    "unpriced_count": sum(1 for t in r["tokens"] if t["value_usd"] is None),
-                }
-                await db.asset_cache.update_one(
-                    {"wallet_id": w["id"]},
-                    {"$set": {"wallet_id": w["id"], "fetched_at": now_iso, "payload": payload}},
-                    upsert=True,
-                )
-                await db.wallets.update_one({"id": w["id"]}, {"$set": {"balance_usd": total, "balance_checked_at": now_iso, "balance_error": None}})
+                if r["tokens"]:  # empty wallets need no cached asset list (the modal fetches live when there is none)
+                    payload = {
+                        "tokens": r["tokens"],
+                        "partial_errors": r["partial_errors"],
+                        "total_usd": total,
+                        "unpriced_count": sum(1 for t in r["tokens"] if t["value_usd"] is None),
+                    }
+                    cache_ops.append(UpdateOne({"wallet_id": w["id"]}, {"$set": {"wallet_id": w["id"], "fetched_at": now_iso, "payload": payload}}, upsert=True))
+                wallet_ops.append(UpdateOne({"id": w["id"]}, {"$set": {"balance_usd": total, "balance_checked_at": now_iso, "balance_error": None}}))
                 if total > 0:
                     state["with_balance"] += 1
             state["processed"] += 1
+        if cache_ops:
+            await db.asset_cache.bulk_write(cache_ops, ordered=False)
+        if wallet_ops:
+            await db.wallets.bulk_write(wallet_ops, ordered=False)
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"processed": state["processed"], "with_balance": state["with_balance"]}})
 
     async def on_single(addr, res):
@@ -359,7 +386,7 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
     if tron_addrs:
         tasks.append(alchemy.fetch_tron_balances_bulk(tron_addrs, api_key, on_single, pause_event=pause_event))
     if btc_addrs:
-        tasks.append(alchemy.fetch_bitcoin_balances_bulk(btc_addrs, api_key, on_single, pause_event=pause_event))
+        tasks.append(alchemy.fetch_bitcoin_balances_bulk(btc_addrs, api_key, on_single, pause_event=pause_event, on_batch=on_chunk))
     try:
         if tasks:
             await asyncio.gather(*tasks)
@@ -450,7 +477,7 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
         cursor = db.wallets.find({"owner_id": owner_id, "address_key": {"$in": [d["address_key"] for d in to_insert]}}, {"_id": 0})
         async for d in cursor:
             existing_keys.add(d["address_key"])
-            if d.get("balance_checked_at") is None and d.get("scan_job_id") not in _job_pause_events:
+            if (d.get("balance_checked_at") is None or d.get("balance_error")) and d.get("scan_job_id") not in _job_pause_events:
                 pending.append(d)  # imported before but never checked (e.g. interrupted job): scan it now
     fresh = [d for d in to_insert if d["address_key"] not in existing_keys]
     duplicates += len(to_insert) - len(fresh) - len(pending)
@@ -491,6 +518,14 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
     return {"job_id": job_id, "queued": len(to_scan), "duplicates": duplicates, "invalid": invalid}
 
 
+@api_router.get("/import-jobs")
+async def get_import_jobs(request: Request, ids: str = Query("", max_length=8000)):
+    wanted = [i for i in dict.fromkeys(ids.split(",")) if i][:200]
+    if not wanted:
+        return []
+    return await db.import_jobs.find({"id": {"$in": wanted}, "owner_id": request.state.principal["user_id"]}, {"_id": 0}).to_list(len(wanted))
+
+
 @api_router.get("/import-jobs/{job_id}")
 async def get_import_job(job_id: str, request: Request):
     job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 0})
@@ -526,7 +561,7 @@ async def rescan_wallets(request: Request):
     principal = request.state.principal
     owner_id = principal["user_id"]
     # wallets never checked (e.g. interrupted imports) come first; if none, re-check everything
-    query = {"owner_id": owner_id, "balance_checked_at": None, "scan_job_id": {"$nin": list(_job_pause_events)}}
+    query = {"owner_id": owner_id, "$or": [{"balance_checked_at": None}, {"balance_error": {"$ne": None}}], "scan_job_id": {"$nin": list(_job_pause_events)}}
     wallets = await db.wallets.find(query, {"_id": 0, "address_key": 0}).to_list(length=None)
     if not wallets:
         wallets = await db.wallets.find({"owner_id": owner_id}, {"_id": 0, "address_key": 0}).to_list(length=None)
@@ -548,9 +583,10 @@ async def clear_wallets(request: Request):
     owner_id = request.state.principal["user_id"]
     wallet_ids = [w["id"] async for w in db.wallets.find({"owner_id": owner_id}, {"id": 1})]
     res = await db.wallets.delete_many({"owner_id": owner_id})
-    if wallet_ids:
-        await db.asset_cache.delete_many({"wallet_id": {"$in": wallet_ids}})
+    for i in range(0, len(wallet_ids), 5000):
+        await db.asset_cache.delete_many({"wallet_id": {"$in": wallet_ids[i:i + 5000]}})
     await db.import_jobs.delete_many({"owner_id": owner_id})
+    _portfolio_cache.pop(owner_id, None)
     return {"deleted": res.deleted_count}
 
 
@@ -650,9 +686,22 @@ async def wallet_transfers(wallet_id: str, request: Request, page_key: Optional[
         raise HTTPException(e.status, e.message)
 
 
+_portfolio_cache: dict[str, tuple[float, dict]] = {}
+PORTFOLIO_CACHE_SECONDS = 4
+
+
 @api_router.get("/portfolio")
 async def portfolio(request: Request):
     owner_id = request.state.principal["user_id"]
+    hit = _portfolio_cache.get(owner_id)
+    if hit and hit[0] > time.monotonic():
+        return hit[1]
+    result = await _build_portfolio(owner_id)
+    _portfolio_cache[owner_id] = (time.monotonic() + PORTFOLIO_CACHE_SECONDS, result)
+    return result
+
+
+async def _build_portfolio(owner_id: str) -> dict:
     total_usd = 0.0
     agg = await db.wallets.aggregate([{"$match": {"owner_id": owner_id}}, {"$group": {"_id": None, "total": {"$sum": "$balance_usd"}}}]).to_list(1)
     if agg:
@@ -843,6 +892,7 @@ async def app_me(request: Request):
 async def app_logout(request: Request):
     token = _bearer(request)
     if token:
+        _principal_cache.pop(token, None)
         await db.app_sessions.delete_one({"token": token})
     return {"ok": True}
 
