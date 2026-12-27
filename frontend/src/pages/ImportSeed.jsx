@@ -124,7 +124,11 @@ export default function ImportSeed() {
   const fileRef = useRef(null);
   const [bulkText, setBulkText] = useState("");
   const [reveal2, setReveal2] = useState(false);
-  const { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, togglePauseItem } = useImportQueue();
+  const { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, clearAllQueue, togglePauseItem } = useImportQueue();
+  const clearAll = () => {
+    if (activeQueueCount > 0 && !window.confirm(`Ainda há ${activeQueueCount} arquivo(s) na fila ou em andamento. Remover todos da lista?`)) return;
+    clearAllQueue();
+  };
 
   const wordCount = phrase.trim().split(/\s+/).filter(Boolean).length;
   const valid = wordCount === 12 && isValidMnemonic(phrase);
@@ -333,9 +337,14 @@ export default function ImportSeed() {
                 <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">
                   Fila de importação ({activeQueueCount} ativos)
                 </p>
-                <button type="button" onClick={clearFinishedFromQueue} data-testid="import-queue-clear-finished" className="text-xs text-muted-foreground transition-colors hover:text-foreground">
-                  Limpar concluídos
-                </button>
+                <div className="flex items-center gap-4">
+                  <button type="button" onClick={clearFinishedFromQueue} data-testid="import-queue-clear-finished" className="text-xs text-muted-foreground transition-colors hover:text-foreground">
+                    Limpar concluídos
+                  </button>
+                  <button type="button" onClick={clearAll} data-testid="import-queue-clear-all" className="text-xs text-muted-foreground transition-colors hover:text-destructive">
+                    Limpar todos
+                  </button>
+                </div>
               </div>
               {queue.map((item, idx) => (
                 <QueueItemRow key={item.id} item={item} index={idx} onRemove={removeFromQueue} onTogglePause={togglePauseItem} />
