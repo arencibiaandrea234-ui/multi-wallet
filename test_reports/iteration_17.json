@@ -1,0 +1,27 @@
+{
+  "summary": "Backend-only check of 3 bulk-import changes on the bitcoin account (owner fa659674-...), using random EVM addresses labelled zz-test. All 3 requested scenarios PASS, plus an extra mid-job restart test (4/4 pytest). (1) No double-queueing: a 1500-address job was running, a 3-address job was waiting behind it, and re-importing the same 3 returned queued=0, duplicates=3. That job finished at once (done, total=0), and all 3 records kept the first job's scan_job_id. (2) Unchecked records are scanned again: after the job finished, balance_checked_at was set to null in Mongo for 2 of the 3. Re-importing all 3 returned queued=2, duplicates=1, the job ended done with processed=total=2, and no extra documents were created. (3) Restart: started job A (1500) with job B (1500) queued behind it, then ran supervisorctl restart. Both jobs ended done with processed=total=1500, every record has balance_checked_at, and none ended in 'error'. Re-importing 5 of B's addresses right after the API came back gave queued=0, duplicates=5. Extra test_04: restarted with A part-way through (processed=30, 1189 unchecked). A resumed and finished with processed=1500 and no over-count, B then finished, and there were no duplicate documents. NEW BUG: two simultaneous bulk-imports of the same new addresses: one returns 500 (pymongo BulkWriteError E11000 on owner_address_key in insert_many).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/wallets/bulk-import", "issue": "Race: two bulk-import requests at the same time with the same new addresses -> one returns 500 Internal Server Error. Both read 'no existing record' before either inserts. The second insert_many (ordered) then raises BulkWriteError E11000 on the unique owner_address_key index. Reproduced with 2 threads x 300 addresses: results were [500, 202 queued=300]. Fix: catch BulkWriteError and use insert_many(ordered=False). Count records that failed with code 11000 as duplicates and only queue the ones actually inserted, or return 409. Also: the 500 path has already generated a job_id and set scan_job_id on its docs, so with ordered=True some docs may have been inserted with no import_jobs record before the error."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/tests/test_iter17_queue_restart.py", "/app/tests/iter17_concurrent_import.py", "/app/test_reports/pytest/iter17.xml"],
+  "action_items": [
+    "Handle duplicate-key errors in bulk-import insert_many (ordered=False + catch BulkWriteError, count code-11000 docs as duplicates, queue only the inserted ones) so simultaneous imports of the same addresses never return 500."
+  ],
+  "critical_code_review_comments": [
+    "Whether a job is active is tracked only in memory (_job_pause_events). After a restart there is a short window, between startup and _resume_scan_jobs calling create_task, where unchecked records of a still-running job look idle, so a re-import could queue them twice. The test right after restart did not hit this (queued=0), but the window exists. Safer: also treat a scan_job_id whose import_jobs.status=='running' as active (DB check).",
+    "_resume_scan_jobs marks a job 'error' when the owner's Alchemy key is missing. That is reasonable, but those records stay unchecked with no message to the user beyond the job status.",
+    "server.py is about 900 lines; consider splitting the scan-job and queue logic into its own module.",
+    "uvicorn --reload watches /app/backend, so any file edit there restarts the server. Jobs now survive this, but every in-flight Alchemy chunk is retried."
+  ],
+  "updated_files": ["/app/tests/test_iter17_queue_restart.py", "/app/tests/iter17_concurrent_import.py"],
+  "success_rate": {"backend": "100% of the requested scenarios (4/4 pytest); 1 extra edge-case bug (concurrent import 500)", "frontend": "not tested"},
+  "seed_data_creation": "None kept. Created about 7,800 zz-test wallets and 10 import_jobs, all deleted by id and owner with label zz-test, along with their asset_cache rows. Checked afterwards: 0 zz-test wallets remain and 0 orphan asset_cache rows since 18:42 UTC. Did not change any other data; DELETE /api/wallets was never called.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Test files are kept in /app/tests (not /app/backend/tests) on purpose, because files under /app/backend trigger the uvicorn hot reload. Run: cd /app/tests && REACT_APP_BACKEND_URL=... MONGO_URL=mongodb://localhost:27017 DB_NAME=test_database python -m pytest test_iter17_queue_restart.py -s -v -p no:cacheprovider. test_03 and test_04 run 'sudo supervisorctl restart backend'. Do not run them while the real user is importing: at 18:48 UTC the user started importing again with 4500-wallet jobs (the account went from 328.5k to 333k wallets). The restarts happened at 18:44 and 18:46, when there were no user jobs. A 1500-address EVM job takes about 15-20 s for this account.",
+  "rca of the issue": "Concurrent-import 500: bulk_import_wallets checks for existing records with find and then calls insert_many separately, so the check and the insert are not atomic. A parallel request can insert the same address_key in between, and the unique index then rejects the ordered insert_many with E11000. There is no try/except, so FastAPI returns 500."
+}

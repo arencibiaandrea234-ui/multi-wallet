@@ -141,3 +141,9 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 ### 2026-12-27 — Verificação de saldo em série (um arquivo por vez, por conta)
 - Backend: `_owner_scan_locks` (asyncio.Lock por conta, FIFO) — jobs de verificação esperam sua vez (`waiting: true` no job). Vale para admin e `bitcoin` (travas separadas, chaves Alchemy separadas). Derivação no navegador segue contínua, sem esperar a verificação.
 - UI: itens aguardando mostram "Aguardando verificação…". Testado com 3 jobs simultâneos: 1 roda, 2 esperam, depois rodam em sequência.
+
+### 2026-12-27 — Jobs sobrevivem a restart + sem duplicar fila
+- Causa dos "Erro / 0 importadas, 4500 duplicadas": reinício do backend marcava jobs como erro e deixava carteiras sem saldo verificado; reimportar contava como duplicada.
+- `bulk-import`: carteiras já existentes mas nunca verificadas (e fora de job ativo) são reescaneadas; tag `scan_job_id` nas carteiras evita enfileirar duas vezes; corrida de imports simultâneos tratada (BulkWriteError).
+- Startup retoma jobs `running` (só carteiras não verificadas, mais antigo primeiro). `POST /wallets/rescan` ("Verificar saldos"/"Atualizar") agora verifica primeiro só as nunca verificadas; se não houver, reverifica todas.
+- Testado (iteration_16, iteration_17): todos os cenários passaram.

@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import DuplicateKeyError
+from pymongo.errors import BulkWriteError
 from pymongo import ASCENDING, DESCENDING, IndexModel
 import os
 import logging
@@ -461,7 +462,13 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
     to_scan = fresh + pending
     api_key = await _resolve_alchemy_key(principal) if to_scan else None
     if fresh:
-        await db.wallets.insert_many([dict(d) for d in fresh])
+        try:
+            await db.wallets.insert_many([dict(d) for d in fresh], ordered=False)
+        except BulkWriteError as e:  # a simultaneous import already inserted some of these
+            lost = {err["op"]["id"] for err in e.details.get("writeErrors", []) if err.get("code") == 11000}
+            duplicates += len(lost)
+            fresh = [d for d in fresh if d["id"] not in lost]
+            to_scan = fresh + pending
     if pending:
         await db.wallets.update_many({"owner_id": owner_id, "id": {"$in": [d["id"] for d in pending]}}, {"$set": {"scan_job_id": job_id}})
     await db.import_jobs.insert_one({
