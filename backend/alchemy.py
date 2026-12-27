@@ -158,6 +158,10 @@ async def _request(method: str, url: str, *, json=None, allow_statuses: set[int]
             raise AlchemyError("A chave da Alchemy foi recusada (verifique a chave, ou se o complemento necessário está ativado no painel da Alchemy).", 502)
         if resp.status_code == 429 or resp.status_code >= 500:
             if resp.status_code == 429:
+                body_text = resp.text[:200] if resp.text else ""
+                if "capacity limit" in body_text.lower() or "upgrade your scaling policy" in body_text.lower():
+                    # the plan's monthly quota is exhausted: retrying only wastes ~30s per address, every single call will 429
+                    raise AlchemyError("Limite mensal da sua chave Alchemy esgotado. Faça upgrade do plano em dashboard.alchemy.com/settings/billing.", 429)
                 try:
                     wait = float(resp.headers.get("retry-after", 0))
                 except ValueError:
@@ -485,6 +489,8 @@ async def fetch_bitcoin_balance(address: str, api_key: str, btc_price: Decimal |
     # Alchemy's Bitcoin UTXO API (needs the UTXO add-on enabled for this key in the Alchemy dashboard).
     url = f"{BTC_HOST}/v2/{api_key}/api/v2/address/{address}?details=basic&pageSize=1"
     data = await _request("GET", url, allow_statuses={404})
+    if not isinstance(data, dict):
+        data = {}
     try:
         raw = max(0, int(data.get("balance") or 0))
     except (TypeError, ValueError):

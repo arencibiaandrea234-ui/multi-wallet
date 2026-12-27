@@ -1,0 +1,28 @@
+{
+  "summary": "Backend review and tests of the Bitcoin balance move to Alchemy's UTXO API (alchemy.py) and the server.py call site. 21 tests ran and 20 passed: 17 of 18 mocked unit tests plus 3 of 3 live API regression tests. Mocked results: a funded address returns one BTC token (amount 1.5, value_usd = amount x price, correct URL with details=basic&pageSize=1). A 404 gives tokens=[] with no error, and a 404 with a body that isn't JSON is also handled. A 429 followed by a 200 retries and succeeds. 429 on every attempt raises AlchemyError(429, 'Limite de consultas...'). A 401 raises. A missing, null, non-numeric, negative or float balance field does not crash. The bulk function calls on_result once per address, including AlchemyError and generic exception cases. It never had more than 4 lookups running at once with concurrency=4, it waits on pause_event until set() is called, and a run through the fake HTTP client gives the expected funded and empty results. server._scan_wallets with a fake db writes balance_usd, balance_checked_at and balance_error=None for both wallets, and writes asset_cache only for the funded one. grep for BTC_PUBLIC_APIS, _get_btc_client, _fetch_btc_balances_batch and on_batch in /app/backend/*.py finds nothing, and the backend error log shows a clean startup. Live checks as the bitcoin user: login, GET /api/wallets and GET /api/portfolio return 200 with the expected shape. A temporary zz-test BTC wallet with assets?refresh=true got 429 'Limite de consultas da Alchemy atingido' after about 31 seconds. That 429 comes from the environment: the Alchemy key has hit its monthly cap, which E1 confirmed beforehand. The code handles it correctly; it is not a code bug.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "alchemy.fetch_bitcoin_balance", "issue": "If Alchemy replies 200 (or 404) with JSON that is not an object, such as a list or a string, data.get raises AttributeError. In the bulk path this ends as the error 'Falha inesperada'. In GET /api/wallets/{id}/assets nothing catches it, so the request fails with an unhandled 500. Fix: `if not isinstance(data, dict): data = {}`."},
+      {"endpoint": "alchemy._request (all Alchemy calls, existed before this change)", "issue": "A 429 for 'Monthly capacity limit exceeded' is a permanent error, but it is retried 6 times with cooldowns, so each address takes about 31 seconds to fail. With a capped key, a bulk BTC import makes every address fail slowly, and the scan's retry passes run it again. Suggestion: read the 429 body and fail at once with a clear 'monthly limit' message when it says the cap is exhausted."},
+      {"endpoint": "alchemy.fetch_bitcoin_balance", "issue": "Only the confirmed 'balance' is used and unconfirmedBalance is ignored. That is acceptable but worth stating in the UI. Also, if the BTC price lookup fails in the bulk function (btc_price=None), every funded address fetches the price again on its own: extra calls, not wrong results."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_iter21_btc_alchemy_utxo.py", "/app/backend/tests/test_iter21_btc_regression_api.py", "/app/test_reports/pytest/iter21_btc.xml"],
+  "action_items": [
+    "Optional: in fetch_bitcoin_balance, treat JSON that is not an object as {} so GET /assets cannot return an unhandled 500.",
+    "Optional: fail fast on a 429 'Monthly capacity limit exceeded' instead of retrying 6 times (about 31 seconds per address)."
+  ],
+  "critical_code_review_comments": [
+    "The new BTC code is small and correct, and it reuses the _request retry and 429-cooldown logic.",
+    "allow_statuses={404} is applied after the 401/403 and 429/5xx checks, so a 404 cannot hide an auth or rate-limit error.",
+    "The comment saying the UTXO add-on is required is useful. If the key lacks the add-on, Alchemy's 401/403 becomes a 502 'chave recusada' message, which is correct."
+  ],
+  "updated_files": ["/app/backend/tests/test_iter21_btc_alchemy_utxo.py (new)", "/app/backend/tests/test_iter21_btc_regression_api.py (new)", "/app/backend/tests/test_iter20_btc_client_circuit_breaker.py (DELETED: obsolete, it tested the removed _btc_client and batch/fallback code and all 9 of its tests errored)"],
+  "success_rate": {"backend": "95% (20/21 tests passed; the 1 failure is the minor case of JSON that is not an object)", "frontend": "not tested"},
+  "seed_data_creation": "One temporary wallet (label zz-test, bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq) was created under the bitcoin account and removed with DELETE /api/wallets/{id}. A pymongo check found 0 leftovers. No import_jobs were created.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Every Alchemy key in this environment is monthly-capped and returns 429, which surfaces as 'Limite de consultas' after about 31 seconds. Use the mocked tests in test_iter21_btc_alchemy_utxo.py. They patch alchemy._get_client, alchemy._fetch_prices_by_symbol and asyncio.sleep, so run them with `-o addopts=\"\"` or the default xdist settings. server.py can be imported in tests by monkeypatching server.db with a fake."
+}
