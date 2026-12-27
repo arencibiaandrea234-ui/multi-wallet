@@ -147,3 +147,8 @@ FastAPI + MongoDB + React (react-query, shadcn, ethers.js p/ derivação BIP39/B
 - `bulk-import`: carteiras já existentes mas nunca verificadas (e fora de job ativo) são reescaneadas; tag `scan_job_id` nas carteiras evita enfileirar duas vezes; corrida de imports simultâneos tratada (BulkWriteError).
 - Startup retoma jobs `running` (só carteiras não verificadas, mais antigo primeiro). `POST /wallets/rescan` ("Verificar saldos"/"Atualizar") agora verifica primeiro só as nunca verificadas; se não houver, reverifica todas.
 - Testado (iteration_16, iteration_17): todos os cenários passaram.
+
+### 2026-12-27 — Escala: velocidade e estabilidade
+- Backend: cliente HTTP compartilhado (keep-alive) + backoff global em 429 (teto 30s), concorrência EVM 10, gravações em lote (bulk_write), sem asset_cache para carteira vazia, 2 passadas automáticas de retry p/ erros, retomada de jobs após restart (paused reset), novos índices, cache de sessão (20s) e de /portfolio (4s), `GET /api/import-jobs?ids=` em lote, uvloop+httptools.
+- Frontend: um único poller em lote (antes 1 por arquivo), texto do arquivo liberado após derivar, salvamento debounced, fila mostra só 30 ativos + 5 finalizados (resto resumido), derivação em Web Workers.
+- Testado (iteration_18, iteration_19): 4500 endereços em ~90s sob 429 real; p95 de leitura < 250ms; 8 arquivos simultâneos OK.
