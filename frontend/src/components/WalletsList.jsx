@@ -14,16 +14,10 @@ import { sleep } from "@/lib/bgTimer";
 import { shortAddr, usd } from "@/lib/format";
 
 const PAGE_SIZE = 50;
-const FILTERS = [
-  { id: "all", label: "Todas" },
-  { id: "funded", label: "Com saldo" },
-  { id: "zero", label: "Zeradas" },
-];
 
 export const WalletsList = () => {
   const qc = useQueryClient();
   const [page, setPage] = useState(0);
-  const [filter, setFilter] = useState("all");
   const [clearOpen, setClearOpen] = useState(false);
   const exportCsv = async () => {
     try {
@@ -41,11 +35,11 @@ export const WalletsList = () => {
   const [phraseWallet, setPhraseWallet] = useState(null);
 
   const q = useQuery({
-    queryKey: ["wallets-page", page, filter],
-    queryFn: () => api.wallets({ skip: page * PAGE_SIZE, limit: PAGE_SIZE, sort: "balance_desc", balance: filter }),
+    queryKey: ["wallets-page", page],
+    queryFn: () => api.wallets({ skip: page * PAGE_SIZE, limit: PAGE_SIZE, sort: "balance_desc" }),
   });
 
-  const { clearAllQueue } = useImportQueue();
+  const { clearAllQueue, activeQueueCount } = useImportQueue();
   const clearM = useMutation({
     mutationFn: api.clearWallets,
     onSuccess: () => {
@@ -89,29 +83,9 @@ export const WalletsList = () => {
     else toast.info("Esta carteira está com saldo zero.");
   };
 
-  const setFilterAndReset = (f) => {
-    setFilter(f);
-    setPage(0);
-  };
-
   return (
     <div data-testid="wallets-list">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2" data-testid="wallets-filter">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              onClick={() => setFilterAndReset(f.id)}
-              data-testid={`wallets-filter-${f.id}`}
-              aria-pressed={filter === f.id}
-              className={`rounded-full border px-3.5 py-1.5 text-xs transition-colors duration-200 ${
-                filter === f.id ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground hover:border-primary/60 hover:text-foreground"
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
+      <div className="flex flex-wrap items-center justify-end gap-3">
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" className="rounded-full gap-2" onClick={() => rescanM.mutate()} disabled={rescanM.isPending || total === 0} data-testid="wallets-rescan-button">
             <RefreshCw className={`h-4 w-4 ${rescanM.isPending ? "animate-spin" : ""}`} /> Verificar saldos
@@ -119,7 +93,7 @@ export const WalletsList = () => {
           <Button variant="outline" className="rounded-full gap-2" onClick={exportCsv} data-testid="wallets-export-csv-button">
             <Download className="h-4 w-4" /> Exportar CSV
           </Button>
-          <Button variant="destructive" className="rounded-full gap-2" onClick={() => setClearOpen(true)} disabled={total === 0} data-testid="wallets-clear-button">
+          <Button variant="destructive" className="rounded-full gap-2" onClick={() => setClearOpen(true)} disabled={total === 0 && activeQueueCount === 0} data-testid="wallets-clear-button">
             <Trash2 className="h-4 w-4" /> Limpar carteiras
           </Button>
         </div>
@@ -173,7 +147,7 @@ export const WalletsList = () => {
           </tbody>
         </table>
         {!q.isLoading && items.length === 0 && (
-          <p className="p-10 text-center text-sm text-muted-foreground" data-testid="wallets-table-empty">Nenhuma carteira nesse filtro.</p>
+          <p className="p-10 text-center text-sm text-muted-foreground" data-testid="wallets-table-empty">Nenhuma carteira com saldo ainda.</p>
         )}
       </div>
 

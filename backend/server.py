@@ -46,7 +46,6 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("owner_id", ASCENDING), ("balance_usd", DESCENDING), ("id", ASCENDING)], name="owner_balance_desc_id"),
         IndexModel([("owner_id", ASCENDING), ("balance_checked_at", ASCENDING)], name="owner_checked"),
         IndexModel([("owner_id", ASCENDING), ("created_at", ASCENDING), ("id", ASCENDING)], name="owner_created_id"),
-        IndexModel([("scan_job_id", ASCENDING)], name="scan_job_id", sparse=True),
     ],
     "app_sessions": [
         IndexModel([("token", ASCENDING)], name="token", unique=True),
@@ -335,11 +334,11 @@ def _track_background(task: asyncio.Task) -> None:
     task.add_done_callback(_background_tasks.discard)
 
 
-async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id: str, done_offset: int = 0, with_balance: int = 0) -> None:
-    by_addr = {w["address"]: w for w in wallets}
-    evm_sol_items = [{"address": w["address"], "networks": w["networks"]} for w in wallets if w["chain_type"] in ("evm", "solana")]
-    tron_addrs = [w["address"] for w in wallets if w["chain_type"] == "tron"]
-    btc_addrs = [w["address"] for w in wallets if w["chain_type"] == "bitcoin"]
+async def _run_scan_job(job_id: str, items: List[dict], api_key: str, owner_id: str) -> None:
+    by_addr = {it["address"]: it for it in items}
+    evm_sol_items = [{"address": it["address"], "networks": it["networks"]} for it in items if it["chain_type"] in ("evm", "solana")]
+    tron_addrs = [it["address"] for it in items if it["chain_type"] == "tron"]
+    btc_addrs = [it["address"] for it in items if it["chain_type"] == "bitcoin"]
     pause_event = asyncio.Event()
     pause_event.set()
     _job_pause_events[job_id] = pause_event
@@ -349,50 +348,72 @@ async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id
             if not await db.import_jobs.find_one({"id": job_id}, {"_id": 1}):
                 return
             await db.import_jobs.update_one({"id": job_id}, {"$set": {"waiting": False}})
-            await _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, done_offset, with_balance)
+            await _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event)
     finally:
         _job_pause_events.pop(job_id, None)
         _cancelled_jobs.discard(job_id)
+        await db.import_jobs.update_one({"id": job_id}, {"$unset": {"items": ""}})  # only needed to resume after a restart; drop it once done
 
 
-async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, done_offset=0, with_balance=0) -> None:
-    state = {"processed": done_offset, "with_balance": with_balance, "retrying": False}
+# Candidate items never get written to "wallets" until a balance > 0 comes back (that's the whole point:
+# a bulk import of millions of addresses must never turn into millions of rows while they're unverified).
+# A candidate with "existing_id" (used by the rescan flow) refers to an already-stored wallet: it gets
+# updated if still funded, or deleted if it has gone to zero. A candidate with no "existing_id" (fresh
+# import) is only ever inserted when funded; if it comes back at zero it is simply never written at all.
+async def _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event) -> None:
+    state = {"processed": 0, "with_balance": 0, "retrying": False}
     errored: set[str] = set()
 
     async def on_chunk(result: dict):
         if job_id in _cancelled_jobs:  # wallets were wiped by "Limpar carteiras" mid-scan: stop writing them back
             return
         now_iso = datetime.now(timezone.utc).isoformat()
-        wallet_ops, cache_ops, discard_ids = [], [], []
+        insert_docs, update_ops, cache_ops, delete_ids = [], [], [], []
         for addr, r in result.items():
-            w = by_addr[addr]
+            item = by_addr[addr]
             if r.get("error"):
                 errored.add(addr)
-                wallet_ops.append(UpdateOne({"id": w["id"]}, {"$set": {"balance_checked_at": now_iso, "balance_error": r["error"]}}))
             else:
                 errored.discard(addr)
                 total = round(sum(t["value_usd"] or 0 for t in r["tokens"]), 2)
+                existing_id = item.get("existing_id")
                 if total > 0:
-                    payload = {
-                        "tokens": r["tokens"],
-                        "partial_errors": r["partial_errors"],
-                        "total_usd": total,
-                        "unpriced_count": sum(1 for t in r["tokens"] if t["value_usd"] is None),
-                    }
-                    cache_ops.append(UpdateOne({"wallet_id": w["id"]}, {"$set": {"wallet_id": w["id"], "fetched_at": now_iso, "payload": payload}}, upsert=True))
-                    wallet_ops.append(UpdateOne({"id": w["id"]}, {"$set": {"balance_usd": total, "balance_checked_at": now_iso, "balance_error": None}}))
                     state["with_balance"] += 1
-                else:  # zero balance after a clean check: discard it instead of keeping dead weight in the db
-                    discard_ids.append(w["id"])
+                    wid = existing_id or str(uuid.uuid4())
+                    if existing_id:
+                        update_ops.append(UpdateOne({"id": existing_id}, {"$set": {"balance_usd": total, "balance_checked_at": now_iso, "balance_error": None}}))
+                    else:
+                        key = addr.lower() if item["chain_type"] == "evm" else addr
+                        insert_docs.append({
+                            "id": wid, "owner_id": owner_id, "label": item["label"], "address": addr, "address_key": key,
+                            "chain_type": item["chain_type"], "networks": item["networks"], "source": item.get("source", "manual"),
+                            "derivation_index": item.get("derivation_index"), "balance_usd": total, "balance_checked_at": now_iso,
+                            "balance_error": None, "created_at": now_iso,
+                        })
+                    if r["tokens"]:
+                        payload = {
+                            "tokens": r["tokens"],
+                            "partial_errors": r["partial_errors"],
+                            "total_usd": total,
+                            "unpriced_count": sum(1 for t in r["tokens"] if t["value_usd"] is None),
+                        }
+                        cache_ops.append(UpdateOne({"wallet_id": wid}, {"$set": {"wallet_id": wid, "fetched_at": now_iso, "payload": payload}}, upsert=True))
+                elif existing_id:  # a previously-funded wallet has gone to zero: discard it like any other
+                    delete_ids.append(existing_id)
             if not state["retrying"]:
                 state["processed"] += 1
+        if insert_docs:
+            try:
+                await db.wallets.insert_many(insert_docs, ordered=False)
+            except BulkWriteError:
+                pass  # same address already stored by another job for this owner: harmless to skip
+        if update_ops:
+            await db.wallets.bulk_write(update_ops, ordered=False)
         if cache_ops:
             await db.asset_cache.bulk_write(cache_ops, ordered=False)
-        if wallet_ops:
-            await db.wallets.bulk_write(wallet_ops, ordered=False)
-        if discard_ids:
-            await db.wallets.delete_many({"id": {"$in": discard_ids}})
-            await db.asset_cache.delete_many({"wallet_id": {"$in": discard_ids}})
+        if delete_ids:
+            await db.wallets.delete_many({"id": {"$in": delete_ids}})
+            await db.asset_cache.delete_many({"wallet_id": {"$in": delete_ids}})
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"processed": state["processed"], "with_balance": state["with_balance"]}})
 
     async def on_single(addr, res):
@@ -416,7 +437,7 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
         tasks = build_tasks(None)
         if tasks:
             await asyncio.gather(*tasks)
-        for _ in range(2):  # wallets that hit a rate limit get another pass once the provider calms down
+        for _ in range(2):  # addresses that hit a rate limit get another pass once the provider calms down
             if not errored:
                 break
             await asyncio.sleep(10)
@@ -424,6 +445,8 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
             retry = build_tasks(set(errored))
             if retry:
                 await asyncio.gather(*retry)
+        # addresses still failing after every retry are dropped unconfirmed rather than kept forever:
+        # re-running the same import (the phrase/address is still on the user's side) will check them again
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "done"}})
     except Exception:
         logger.exception("scan job %s failed", job_id)
@@ -478,8 +501,7 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
     principal = request.state.principal
     owner_id, scope = principal["user_id"], principal["network_scope"]
     allowed_types = ALLOWED_CHAIN_TYPES[scope]
-    seen, to_insert, duplicates, invalid = set(), [], 0, 0
-    now_iso = datetime.now(timezone.utc).isoformat()
+    seen, candidates, duplicates, invalid = set(), [], 0, 0
     for item in body.addresses:
         addr = item.address.strip()
         chain_type = alchemy.detect_chain_type(addr)
@@ -491,65 +513,45 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
             duplicates += 1
             continue
         seen.add(key)
-        to_insert.append({
-            "id": str(uuid.uuid4()),
-            "owner_id": owner_id,
-            "label": (item.label or "").strip() or f"Conta {item.derivation_index}",
+        candidates.append({
             "address": addr,
             "address_key": key,
             "chain_type": chain_type,
             "networks": networks_for_scope(chain_type, scope),
             "source": "seed_import",
             "derivation_index": item.derivation_index,
-            "balance_usd": 0.0,
-            "balance_checked_at": None,
-            "balance_error": None,
-            "created_at": now_iso,
+            "label": (item.label or "").strip() or f"Conta {item.derivation_index}",
         })
-    existing_keys, pending = set(), []
-    if to_insert:
-        cursor = db.wallets.find({"owner_id": owner_id, "address_key": {"$in": [d["address_key"] for d in to_insert]}}, {"_id": 0})
-        async for d in cursor:
-            existing_keys.add(d["address_key"])
-            if (d.get("balance_checked_at") is None or d.get("balance_error")) and d.get("scan_job_id") not in _job_pause_events:
-                pending.append(d)  # imported before but never checked (e.g. interrupted job): scan it now
-    fresh = [d for d in to_insert if d["address_key"] not in existing_keys]
-    duplicates += len(to_insert) - len(fresh) - len(pending)
-    job_id = str(uuid.uuid4())
-    for d in fresh:
-        d["scan_job_id"] = job_id
-    if not fresh and not to_insert:
+    if not candidates:
         raise HTTPException(422, "Nenhum endereço válido para importar.")
-    to_scan = fresh + pending
+    # an address already stored (confirmed funded) doesn't need to be checked again
+    existing_keys = set()
+    cursor = db.wallets.find({"owner_id": owner_id, "address_key": {"$in": [c["address_key"] for c in candidates]}}, {"_id": 0, "address_key": 1})
+    async for d in cursor:
+        existing_keys.add(d["address_key"])
+    to_scan = [c for c in candidates if c["address_key"] not in existing_keys]
+    duplicates += len(candidates) - len(to_scan)
+    job_id = str(uuid.uuid4())
+    now_iso = datetime.now(timezone.utc).isoformat()
     api_key = await _resolve_alchemy_key(principal) if to_scan else None
-    if fresh:
-        try:
-            await db.wallets.insert_many([dict(d) for d in fresh], ordered=False)
-        except BulkWriteError as e:  # a simultaneous import already inserted some of these
-            lost = {err["op"]["id"] for err in e.details.get("writeErrors", []) if err.get("code") == 11000}
-            duplicates += len(lost)
-            fresh = [d for d in fresh if d["id"] not in lost]
-            to_scan = fresh + pending
-    if pending:
-        await db.wallets.update_many({"owner_id": owner_id, "id": {"$in": [d["id"] for d in pending]}}, {"$set": {"scan_job_id": job_id}})
+    items = [{k: v for k, v in c.items() if k != "address_key"} for c in to_scan]
     await db.import_jobs.insert_one({
         "id": job_id,
         "owner_id": owner_id,
-        "total": len(to_scan),
+        "total": len(items),
         "processed": 0,
         "with_balance": 0,
         "duplicates": duplicates,
         "invalid": invalid,
-        "status": "running" if to_scan else "done",
-        "waiting": bool(to_scan),
+        "status": "running" if items else "done",
+        "waiting": bool(items),
         "paused": False,
         "created_at": now_iso,
+        "items": items,  # never surfaced as "carteiras"; only kept so a server restart can resume the scan
     })
-    if to_scan:
-        for d in to_scan:
-            d.pop("address_key", None)
-        asyncio.create_task(_run_scan_job(job_id, to_scan, api_key, owner_id))
-    return {"job_id": job_id, "queued": len(to_scan), "duplicates": duplicates, "invalid": invalid}
+    if items:
+        asyncio.create_task(_run_scan_job(job_id, items, api_key, owner_id))
+    return {"job_id": job_id, "queued": len(items), "duplicates": duplicates, "invalid": invalid}
 
 
 @api_router.get("/import-jobs")
@@ -557,12 +559,12 @@ async def get_import_jobs(request: Request, ids: str = Query("", max_length=8000
     wanted = [i for i in dict.fromkeys(ids.split(",")) if i][:200]
     if not wanted:
         return []
-    return await db.import_jobs.find({"id": {"$in": wanted}, "owner_id": request.state.principal["user_id"]}, {"_id": 0}).to_list(len(wanted))
+    return await db.import_jobs.find({"id": {"$in": wanted}, "owner_id": request.state.principal["user_id"]}, {"_id": 0, "items": 0}).to_list(len(wanted))
 
 
 @api_router.get("/import-jobs/{job_id}")
 async def get_import_job(job_id: str, request: Request):
-    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 0})
+    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 0, "items": 0})
     if not job:
         raise HTTPException(404, "Importação não encontrada.")
     return job
@@ -570,46 +572,47 @@ async def get_import_job(job_id: str, request: Request):
 
 @api_router.post("/import-jobs/{job_id}/pause")
 async def pause_import_job(job_id: str, request: Request):
-    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 0})
+    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 1})
     event = _job_pause_events.get(job_id)
     if not job or event is None:
         raise HTTPException(404, "Importação não encontrada ou já concluída.")
     event.clear()
     await db.import_jobs.update_one({"id": job_id}, {"$set": {"paused": True}})
-    return await db.import_jobs.find_one({"id": job_id}, {"_id": 0})
+    return await db.import_jobs.find_one({"id": job_id}, {"_id": 0, "items": 0})
 
 
 @api_router.post("/import-jobs/{job_id}/resume")
 async def resume_import_job(job_id: str, request: Request):
-    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 0})
+    job = await db.import_jobs.find_one({"id": job_id, "owner_id": request.state.principal["user_id"]}, {"_id": 1})
     event = _job_pause_events.get(job_id)
     if not job or event is None:
         raise HTTPException(404, "Importação não encontrada ou já concluída.")
     event.set()
     await db.import_jobs.update_one({"id": job_id}, {"$set": {"paused": False}})
-    return await db.import_jobs.find_one({"id": job_id}, {"_id": 0})
+    return await db.import_jobs.find_one({"id": job_id}, {"_id": 0, "items": 0})
 
 
 @api_router.post("/wallets/rescan", status_code=202)
 async def rescan_wallets(request: Request):
     principal = request.state.principal
     owner_id = principal["user_id"]
-    # wallets never checked (e.g. interrupted imports) come first; if none, re-check everything
-    query = {"owner_id": owner_id, "$or": [{"balance_checked_at": None}, {"balance_error": {"$ne": None}}], "scan_job_id": {"$nin": list(_job_pause_events)}}
-    wallets = await db.wallets.find(query, {"_id": 0, "address_key": 0}).to_list(length=None)
-    if not wallets:
-        wallets = await db.wallets.find({"owner_id": owner_id}, {"_id": 0, "address_key": 0}).to_list(length=None)
+    wallets = await db.wallets.find({"owner_id": owner_id}, {"_id": 0, "address_key": 0}).to_list(length=None)
     if not wallets:
         raise HTTPException(422, "Nenhuma carteira cadastrada.")
     api_key = await _resolve_alchemy_key(principal)
     job_id = str(uuid.uuid4())
-    await db.wallets.update_many({"owner_id": owner_id, "id": {"$in": [w["id"] for w in wallets]}}, {"$set": {"scan_job_id": job_id}})
+    items = [{
+        "address": w["address"], "chain_type": w["chain_type"], "networks": w["networks"],
+        "label": w["label"], "derivation_index": w.get("derivation_index"), "source": w.get("source", "manual"),
+        "existing_id": w["id"],
+    } for w in wallets]
     await db.import_jobs.insert_one({
-        "id": job_id, "owner_id": owner_id, "total": len(wallets), "processed": 0, "with_balance": 0,
+        "id": job_id, "owner_id": owner_id, "total": len(items), "processed": 0, "with_balance": 0,
         "duplicates": 0, "invalid": 0, "status": "running", "waiting": True, "paused": False, "created_at": datetime.now(timezone.utc).isoformat(),
+        "items": items,
     })
-    asyncio.create_task(_run_scan_job(job_id, wallets, api_key, owner_id))
-    return {"job_id": job_id, "queued": len(wallets)}
+    asyncio.create_task(_run_scan_job(job_id, items, api_key, owner_id))
+    return {"job_id": job_id, "queued": len(items)}
 
 
 async def _purge_asset_cache(wallet_ids: List[str]) -> None:
@@ -754,6 +757,12 @@ async def _build_portfolio(owner_id: str) -> dict:
     total_wallets = await db.wallets.count_documents({"owner_id": owner_id})
     with_balance = await db.wallets.count_documents({"owner_id": owner_id, "balance_usd": {"$gt": 0}})
     pending = await db.wallets.count_documents({"owner_id": owner_id, "balance_checked_at": None})
+    verifying_agg = await db.import_jobs.aggregate([
+        {"$match": {"owner_id": owner_id, "status": "running"}},
+        {"$group": {"_id": None, "remaining": {"$sum": {"$subtract": ["$total", "$processed"]}}}},
+    ]).to_list(1)
+    if verifying_agg:
+        pending += max(0, verifying_agg[0]["remaining"])  # addresses still being checked server-side, not yet stored as wallets
     top_wallets = await db.wallets.find({"owner_id": owner_id}, {"_id": 0, "address_key": 0}).sort("balance_usd", DESCENDING).limit(12).to_list(12)
 
     top_ids = [w["id"] for w in top_wallets if w["balance_usd"] > 0][:200]
@@ -962,22 +971,23 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 async def _resume_scan_jobs() -> None:
-    # jobs interrupted by a restart pick up where they stopped (only wallets still unchecked), oldest first
+    # jobs interrupted by a restart start their saved candidate list over, oldest first (idempotent:
+    # addresses already stored just hit a harmless duplicate-key skip)
     try:
         jobs = await db.import_jobs.find({"status": "running"}, {"_id": 0}).sort("created_at", ASCENDING).to_list(None)
         for job in jobs:
-            wallets = await db.wallets.find({"scan_job_id": job["id"], "balance_checked_at": None}, {"_id": 0, "address_key": 0}).to_list(None)
+            items = job.get("items") or []
             owner = job["owner_id"]
             principal = {"user_id": owner, "settings_doc_id": SETTINGS_ID if owner == "admin" else f"user:{owner}"}
             try:
-                api_key = await _resolve_alchemy_key(principal) if wallets else None
+                api_key = await _resolve_alchemy_key(principal) if items else None
             except HTTPException:
                 api_key = None
-            if not wallets or not api_key:
-                await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"status": "done" if not wallets else "error", "waiting": False}})
+            if not items or not api_key:
+                await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"status": "done" if not items else "error", "waiting": False}})
                 continue
-            await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"paused": False}})
-            asyncio.create_task(_run_scan_job(job["id"], wallets, api_key, owner, job.get("total", len(wallets)) - len(wallets), job.get("with_balance", 0)))
+            await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"paused": False, "processed": 0, "with_balance": 0}})
+            asyncio.create_task(_run_scan_job(job["id"], items, api_key, owner))
     except Exception:
         logger.exception("could not resume scan jobs")
 

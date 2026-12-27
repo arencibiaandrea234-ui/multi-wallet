@@ -8,7 +8,7 @@ import { useAuth } from "@/components/AuthGate";
 
 const ALLOWED_TYPES_BY_SCOPE = { btc_eth: ["evm", "bitcoin"] };
 import { saveAddressPhrases } from "@/lib/seedSession";
-import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
+import { sleep, yieldToEventLoop, keepTabAlive, releaseTabAlive } from "@/lib/bgTimer";
 
 export const MAX_WALLETS = 8000;
 export const PAUSE_SECONDS = 15;
@@ -256,6 +256,12 @@ export function ImportQueueProvider({ children }) {
   const clearFinishedFromQueue = () => setQueue((q) => q.filter((it) => it.status !== "done" && it.status !== "error"));
 
   const activeQueueCount = queue.filter((it) => it.status !== "done" && it.status !== "error").length;
+
+  // keep the tab out of Chrome's background-freeze policy while there is anything left to derive/submit/verify
+  useEffect(() => {
+    if (activeQueueCount > 0) keepTabAlive();
+    else releaseTabAlive();
+  }, [activeQueueCount]);
 
   const value = { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, clearAllQueue, togglePauseItem };
   return <ImportQueueContext.Provider value={value}>{children}</ImportQueueContext.Provider>;

@@ -36,6 +36,22 @@ export function sleep(ms) {
   });
 }
 
+// Chrome can fully freeze a background/minimized tab after a while, which stalls the import
+// queue (no new file gets derived or submitted) until the user clicks back into it. Holding a Web
+// Lock keeps the tab out of that freezing policy, so the queue keeps moving without needing focus.
+let keepAliveAbort = null;
+export function keepTabAlive() {
+  if (keepAliveAbort || !("locks" in navigator)) return;
+  keepAliveAbort = new AbortController();
+  navigator.locks.request("import-queue-keep-alive", { signal: keepAliveAbort.signal }, () => new Promise(() => {})).catch(() => {});
+}
+export function releaseTabAlive() {
+  if (keepAliveAbort) {
+    keepAliveAbort.abort();
+    keepAliveAbort = null;
+  }
+}
+
 export function yieldToEventLoop() {
   return new Promise((resolve) => {
     const ch = new MessageChannel();
