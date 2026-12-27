@@ -395,7 +395,7 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
         if tron:
             out.append(alchemy.fetch_tron_balances_bulk(tron, api_key, on_single, pause_event=pause_event))
         if btc:
-            out.append(alchemy.fetch_bitcoin_balances_bulk(btc, api_key, on_single, pause_event=pause_event, on_batch=on_chunk))
+            out.append(alchemy.fetch_bitcoin_balances_bulk(btc, api_key, on_single, pause_event=pause_event))
         return out
 
     try:
