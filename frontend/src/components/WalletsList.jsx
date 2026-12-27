@@ -9,6 +9,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { WalletPhraseModal } from "@/components/WalletPhraseModal";
 import { api, authApi, errMsg } from "@/lib/api";
 import { clearSeedSession } from "@/lib/seedSession";
+import { useImportQueue } from "@/lib/importQueueStore";
 import { sleep } from "@/lib/bgTimer";
 import { shortAddr, usd } from "@/lib/format";
 
@@ -44,10 +45,12 @@ export const WalletsList = () => {
     queryFn: () => api.wallets({ skip: page * PAGE_SIZE, limit: PAGE_SIZE, sort: "balance_desc", balance: filter }),
   });
 
+  const { clearAllQueue } = useImportQueue();
   const clearM = useMutation({
     mutationFn: api.clearWallets,
     onSuccess: () => {
       clearSeedSession();
+      clearAllQueue();
       toast.success("Carteiras removidas");
       qc.invalidateQueries();
       setPage(0);

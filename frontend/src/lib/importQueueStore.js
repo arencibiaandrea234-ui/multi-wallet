@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errMsg } from "@/lib/api";
@@ -7,7 +7,30 @@ import { saveAddressPhrases } from "@/lib/seedSession";
 import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
 
 export const MAX_WALLETS = 8000;
-export const PAUSE_SECONDS = 45;
+export const PAUSE_SECONDS = 15;
+const STORAGE_KEY = "import_queue_v1";
+
+const loadQueue = () => {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || "[]");
+    return raw.map((it) => {
+      if (it.status === "done" || it.status === "error") return it;
+      if (it.status === "checking" && it.progress?.id) return it;
+      return { ...it, status: "queued", progress: null };
+    });
+  } catch {
+    return [];
+  }
+};
+
+const saveQueue = (queue) => {
+  try {
+    const slim = queue.map((it) => (it.status === "done" || it.status === "error" ? { ...it, text: "" } : it));
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+  } catch {
+    // storage full or unavailable: queue just won't survive a refresh
+  }
+};
 const POLL_MS = 1200;
 
 const ImportQueueContext = createContext(null);
@@ -24,12 +47,13 @@ export function ImportQueueProvider({ children }) {
     qc.invalidateQueries({ queryKey: ["portfolio"] });
     qc.invalidateQueries({ queryKey: ["wallets-page"] });
   };
-  const [queue, setQueue] = useState([]);
+  const [queue, setQueue] = useState(loadQueue);
   const [pauseSecondsLeft, setPauseSecondsLeft] = useState(null);
   const queueRef = useRef(queue);
   queueRef.current = queue;
   const runningRef = useRef(false);
-  const activeCountRef = useRef(0);
+  const activeCountRef = useRef(queue.filter((it) => it.status !== "done" && it.status !== "error").length);
+  useEffect(() => saveQueue(queue), [queue]);
 
   const poll = (jobId, onTick) =>
     new Promise((resolve, reject) => {
@@ -120,10 +144,15 @@ export function ImportQueueProvider({ children }) {
     saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: en.phrase })));
     const totalInvalid = invalidCount + invalid;
     const totalDup = duplicates + dup;
-    updateQueueItem(item.id, { status: "checking", progress: { total: queued, processed: 0, status: queued ? "running" : "done" } });
+    const result = { queued, duplicates: totalDup, invalid: totalInvalid };
+    updateQueueItem(item.id, { status: "checking", result, progress: { id: job_id, total: queued, processed: 0, status: queued ? "running" : "done" } });
+    await watchJob(item, job_id, queued, result);
+  };
+
+  const watchJob = async (item, jobId, queued, result) => {
     try {
-      const job = queued ? await poll(job_id, (p) => { updateQueueItem(item.id, { progress: p }); refreshData(false); }) : await api.importJob(job_id);
-      updateQueueItem(item.id, { status: "done", progress: job, result: { queued, duplicates: totalDup, invalid: totalInvalid } });
+      const job = queued ? await poll(jobId, (p) => { updateQueueItem(item.id, { progress: p }); refreshData(false); }) : await api.importJob(jobId);
+      updateQueueItem(item.id, { status: "done", progress: job, result });
       toast.success(`${item.name}: importação concluída`);
     } catch (err) {
       updateQueueItem(item.id, { status: "error", error: errMsg(err) });
@@ -144,6 +173,24 @@ export function ImportQueueProvider({ children }) {
       runningRef.current = false;
     }
   };
+
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (resumedRef.current) return;
+    resumedRef.current = true;
+    const checking = queueRef.current.filter((it) => it.status === "checking");
+    if (checking.length === 0 && !queueRef.current.some((it) => it.status === "queued")) return;
+    (async () => {
+      runningRef.current = true;
+      try {
+        for (const it of checking) await watchJob(it, it.progress.id, it.result?.queued ?? it.progress.total, it.result);
+      } finally {
+        runningRef.current = false;
+      }
+      runQueue();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const addToQueue = (name, text) => {
     activeCountRef.current += 1;
@@ -177,11 +224,17 @@ export function ImportQueueProvider({ children }) {
     setQueue((q) => q.filter((it) => it.id !== id));
   };
 
+  const clearAllQueue = () => {
+    activeCountRef.current = 0;
+    queueRef.current = [];
+    setQueue([]);
+  };
+
   const clearFinishedFromQueue = () => setQueue((q) => q.filter((it) => it.status !== "done" && it.status !== "error"));
 
   const activeQueueCount = queue.filter((it) => it.status !== "done" && it.status !== "error").length;
 
-  const value = { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, togglePauseItem };
+  const value = { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, clearAllQueue, togglePauseItem };
   return <ImportQueueContext.Provider value={value}>{children}</ImportQueueContext.Provider>;
 }
 
