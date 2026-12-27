@@ -83,7 +83,7 @@ export function ImportQueueProvider({ children }) {
 
   const pauseBeforeNext = async () => {
     const end = Date.now() + PAUSE_SECONDS * 1000;
-    while (Date.now() < end) {
+    while (Date.now() < end && queueRef.current.some((it) => it.status === "queued")) {
       setPauseSecondsLeft(Math.ceil((end - Date.now()) / 1000));
       await sleep(Math.min(1000, Math.max(50, end - Date.now())));
     }
@@ -184,6 +184,7 @@ export function ImportQueueProvider({ children }) {
       runningRef.current = true;
       try {
         for (const it of checking) await watchJob(it, it.progress.id, it.result?.queued ?? it.progress.total, it.result);
+        if (checking.length && queueRef.current.some((it) => it.status === "queued")) await pauseBeforeNext();
       } finally {
         runningRef.current = false;
       }

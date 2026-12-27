@@ -1,0 +1,38 @@
+{
+  "summary": "Frontend-only test of the import queue (/import, 'Várias frases' tab): 15s pause, queue kept across F5 (sessionStorage 'import_queue_v1'), queue kept across navigation, queue emptied by 'Limpar carteiras' on /, manual remove and 'Limpar concluídos'. Ran 4 Playwright runs with fresh random 12-word mnemonics and real Alchemy calls. All requested features work.",
+  "results": {
+    "login_ui": "PASS (credentials read from the shell env)",
+    "pause_15s": "PASS - MutationObserver recorded the countdown as [15,14,13,...,1], not 45. The next item starts on its own when the countdown ends.",
+    "reload_while_checking": "PASS - after F5, item 0 still showed as 'Verificando' and its job kept being polled until 'Concluído'. The queued items after it continued and finished.",
+    "reload_during_pause": "PASS (with a small issue, see minor) - after F5 the queued items were still there and the next one started on its own (sessionStorage after reload: ['checking','queued']). The whole queue finished, and the next pause was 15s again.",
+    "reload_keeps_done_items": "PASS - finished items stay after F5, with result text (e.g. '10 importadas.').",
+    "navigation_keeps_queue": "PASS - going / -> /import keeps the queue.",
+    "clear_wallets_clears_queue": "PASS - clicking 'Limpar carteiras' and confirming during a pause, with one item done and one queued, emptied the table (30 -> 0 rows) and set sessionStorage to []. The queued item was not processed after the pause ended. /import shows no queue, also after F5.",
+    "manual_remove_queued_item": "PASS",
+    "limpar_concluidos": "PASS - removed only the finished items. The queued ones kept going."
+  },
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "importQueueStore resume after reload", "issue": "After a reload, the 15s pause is skipped. The resume effect (useEffect resumedRef) runs watchJob on the 'checking' items and then calls runQueue() without pauseBeforeNext(). A reload during a pause also loses the rest of the countdown. In both cases the next queued item starts at once. Seen: reloading while item 0 was checking made item 1 finish within 2.5s, with no pause; reloading during a pause started the next item at once.", "selector": "[data-testid=import-queue-pause]", "priority": "LOW"},
+      {"component": "importQueueStore pause", "issue": "If the last queued item is removed (or 'Limpar carteiras' is used) during a pause, the countdown 'Pausando Ns antes do próximo arquivo' keeps showing until it ends, though nothing is queued. Cosmetic only.", "selector": "[data-testid=import-queue-pause]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Optional: after a reload, apply the pause (or the remaining pause time, e.g. a pauseUntil timestamp in sessionStorage) before starting the next queued item if an item just finished. This keeps the 15s rate-limit gap.",
+    "Optional: stop the pause countdown early when no queued items are left."
+  ],
+  "critical_code_review_comments": [
+    "clearAllQueue sets the queue to [], and the save effect writes '[]' to sessionStorage instead of removing the key. That works, but sessionStorage.removeItem would be cleaner.",
+    "After clearAllQueue, a watchJob still running on a 'checking' item keeps polling the backend until its job ends. Its updates go nowhere because the queue is empty, but it still calls refreshData and shows a toast.success."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100% of requested flows (2 low-priority issues)"},
+  "seed_data_creation": "Wallet count was 0 before testing. I created 30 test wallets from 6 random mnemonics, and the 'Limpar carteiras' UI test removed all of them. Final count is 0, so no user data was touched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Log in through the UI with os.environ APP_LOGIN_USER/APP_LOGIN_PASSWORD (they are not in backend/.env; they are in the shell env). Import jobs with 1-2 phrases finish in about 1-2s. To catch a pause, add items back to back with no wait between them: if item 1 finishes before item 2 is added, no pause is shown. A MutationObserver on [data-testid=import-queue-pause] reliably captures the countdown values."
+}
