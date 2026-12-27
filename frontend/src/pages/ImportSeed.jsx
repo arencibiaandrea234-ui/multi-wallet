@@ -299,7 +299,7 @@ export default function ImportSeed() {
                 value={count}
                 onChange={(e) => setCount(Math.min(MAX_WALLETS, Math.max(1, Number(e.target.value) || 1)))}
               />
-              <p className="text-xs text-muted-foreground">Até {MAX_WALLETS.toLocaleString("pt-BR")} contas por importação. Carteiras com saldo zero também aparecem na lista.</p>
+              <p className="text-xs text-muted-foreground">Até {MAX_WALLETS.toLocaleString("pt-BR")} contas por importação. Carteiras com saldo zero são descartadas automaticamente após a verificação.</p>
             </div>
 
             <Button type="submit" className="w-full rounded-full" data-testid="import-seed-submit-button" disabled={!valid || busy1}>

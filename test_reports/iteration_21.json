@@ -1,0 +1,36 @@
+{
+  "summary": "Frontend E2E (Playwright, desktop 1920x1080) as user 'bitcoin'. Login PASS. Add wallet via dialog PASS (EVM eth-mainnet x2 + BTC). 'Limpar carteiras' PASS: dialog opens, confirm -> DELETE /api/wallets 200, table empty in ~0.5s, summary reset to '0 carteiras · 0 com saldo', toast 'Carteiras removidas', persists after reload, button becomes disabled. /import and /settings load fine. No console errors. Found and fixed one integration bug: newly added wallets did not appear in the table (and the clear button stayed disabled) until a page reload.",
+  "backend_issues": {"critical": [], "minor": [
+    {"endpoint": "DELETE /api/wallets", "issue": "Loads ALL wallet ids into a Python list before deleting. With about 2.25M wallets that is roughly 2.25M uuid strings (~200MB+) and a full scan before the delete. Better: store owner_id on asset_cache (or delete cache with an aggregation/$lookup in batches) so the list is never fully built in memory. The asyncio.create_task result is not stored anywhere, so the task can be garbage-collected (keep a reference in a set)."},
+    {"endpoint": "_scan_wallets/on_chunk", "issue": "If a scan job is still running when the user clears, on_chunk keeps upserting asset_cache rows (upsert=True) for wallets that were already deleted, which leaves orphan cache rows. Wallet updates are not upserts, so that part is fine. Consider checking that the job still exists/was not cancelled per chunk, or cancel running jobs in clear_wallets."}
+  ]},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Add wallet", "issue": "FIXED BY TESTER: AddWalletDialog onSuccess only invalidated ['portfolio'], not ['wallets-page'], so the table showed 'Nenhuma carteira' while the summary said '2 carteiras', and 'Limpar carteiras' stayed disabled (total===0). Added qc.invalidateQueries({queryKey:['wallets-page']}). Verified: the row appears right after adding.", "affected_selectors": ["[data-testid='add-wallet-submit-button']", "[data-testid='wallet-row']", "[data-testid='wallets-clear-button']"]}
+    ],
+    "design_issues": [
+      {"screen": "/import", "issues": ["Helper text says 'Carteiras com saldo zero também aparecem na lista.' (ImportSeed.jsx:302). This is now wrong because zero-balance wallets are auto-discarded; update the copy."]},
+      {"screen": "Home wallets table", "issues": ["Manually added wallets show 'verificando…' indefinitely without an Alchemy key (expected in this env, but there is no error/timeout state shown)."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Update the /import helper copy about zero-balance wallets (ImportSeed.jsx:302)",
+    "Make clear_wallets scale for millions of rows: avoid collecting every id in memory (add owner_id to asset_cache or batch it), and keep a reference to the background task",
+    "Stop running scan jobs from upserting asset_cache after a clear",
+    "Review brief: the example address 0x0000000000000000000000000000000000dEaD has only 38 hex chars and is rejected as invalid (correctly). Use 0x000000000000000000000000000000000000dEaD."
+  ],
+  "critical_code_review_comments": [
+    "clear_wallets builds the full id list before deleting (memory/time risk at 2.25M)",
+    "asyncio.create_task fire-and-forget without a reference",
+    "The add-wallet submit needs a network chip to be selected, and no network is pre-selected. This is a UX friction point: consider auto-selecting when only one network is available."
+  ],
+  "updated_files": ["/app/frontend/src/components/AddWalletDialog.jsx"],
+  "success_rate": {"backend": "N/A (not requested)", "frontend": "100% after fix (1 integration bug fixed)"},
+  "test_credentials": "/app/memory/test_credentials.md is MISSING. Used brief creds bitcoin / Ads102030@@ (works).",
+  "seed_data_creation": "Created TEST_dead, TEST_btc and TEST_vitalik wallets. All were removed by the 'Limpar carteiras' test. DB had 0 wallets before and after (wallets/asset_cache/import_jobs = 0).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login is on '/' via AuthGate (login-form). To add a wallet you must click add-wallet-network-chip-<id> before submitting. No ALCHEMY key, so balance checks are not testable here. Clearing wallets is safe only when the bitcoin user has no real wallets (check the DB first)."
+}

@@ -326,6 +326,13 @@ async def _assets_for(wallet: dict, api_key: str, refresh: bool = False) -> dict
 
 _job_pause_events: dict[str, asyncio.Event] = {}
 _owner_scan_locks: dict[str, asyncio.Lock] = {}  # balance checks run one job at a time per account (FIFO)
+_cancelled_jobs: set[str] = set()  # jobs whose wallets were wiped by "Limpar carteiras" while still running
+_background_tasks: set[asyncio.Task] = set()  # keeps fire-and-forget tasks (e.g. cache purge) alive until they finish
+
+
+def _track_background(task: asyncio.Task) -> None:
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id: str, done_offset: int = 0, with_balance: int = 0) -> None:
@@ -345,6 +352,7 @@ async def _run_scan_job(job_id: str, wallets: List[dict], api_key: str, owner_id
             await _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, done_offset, with_balance)
     finally:
         _job_pause_events.pop(job_id, None)
+        _cancelled_jobs.discard(job_id)
 
 
 async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, done_offset=0, with_balance=0) -> None:
@@ -352,6 +360,8 @@ async def _scan_wallets(job_id, wallets, api_key, by_addr, evm_sol_items, tron_a
     errored: set[str] = set()
 
     async def on_chunk(result: dict):
+        if job_id in _cancelled_jobs:  # wallets were wiped by "Limpar carteiras" mid-scan: stop writing them back
+            return
         now_iso = datetime.now(timezone.utc).isoformat()
         wallet_ops, cache_ops, discard_ids = [], [], []
         for addr, r in result.items():
@@ -610,13 +620,15 @@ async def _purge_asset_cache(wallet_ids: List[str]) -> None:
 @api_router.delete("/wallets", status_code=200)
 async def clear_wallets(request: Request):
     owner_id = request.state.principal["user_id"]
+    running = [j["id"] async for j in db.import_jobs.find({"owner_id": owner_id, "status": "running"}, {"_id": 0, "id": 1})]
+    _cancelled_jobs.update(running)
     # collect ids first (needed to purge their cache), then delete wallets right away so the button responds fast even with a huge backlog
     wallet_ids = [w["id"] async for w in db.wallets.find({"owner_id": owner_id}, {"_id": 0, "id": 1}).batch_size(5000)]
     res = await db.wallets.delete_many({"owner_id": owner_id})
     await db.import_jobs.delete_many({"owner_id": owner_id})
     _portfolio_cache.pop(owner_id, None)
     if wallet_ids:
-        asyncio.create_task(_purge_asset_cache(wallet_ids))  # cache cleanup can trail behind, nothing reads it for a gone owner
+        _track_background(asyncio.create_task(_purge_asset_cache(wallet_ids)))  # cache cleanup can trail behind, nothing reads it for a gone owner
     return {"deleted": res.deleted_count}
 
 

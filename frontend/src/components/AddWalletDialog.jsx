@@ -47,6 +47,7 @@ export const AddWalletDialog = () => {
     onSuccess: () => {
       toast.success("Carteira adicionada");
       qc.invalidateQueries({ queryKey: ["portfolio"] });
+      qc.invalidateQueries({ queryKey: ["wallets-page"] });
       reset();
       setOpen(false);
     },
