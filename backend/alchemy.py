@@ -474,20 +474,31 @@ async def fetch_tron_balances_bulk(addresses: list[str], api_key: str, on_result
 
 
 # No key needed: free public Bitcoin indexers, used because Alchemy's UTXO API needs a paid plan.
+# Kept on their own HTTP client/pool and a short timeout: if these public services are slow or
+# blocked from a given host, they must never starve the Alchemy client's connection pool.
 BTC_PUBLIC_APIS = ["https://blockstream.info/api", "https://mempool.space/api"]
 BTC_BATCH_SIZE = 80
+BTC_TIMEOUT = httpx.Timeout(8.0, connect=5.0)
+
+_btc_client: httpx.AsyncClient | None = None
+
+
+def _get_btc_client() -> httpx.AsyncClient:
+    global _btc_client
+    if _btc_client is None or _btc_client.is_closed:
+        _btc_client = httpx.AsyncClient(timeout=BTC_TIMEOUT, limits=httpx.Limits(max_connections=40, max_keepalive_connections=20))
+    return _btc_client
 
 
 async def _fetch_btc_balances_batch(addresses: list[str]) -> dict[str, int] | None:
     # One request covers up to BTC_BATCH_SIZE addresses instead of one request per address.
     url = "https://blockchain.info/balance?active=" + "|".join(addresses) + "&cors=true"
     try:
-        async with _shared() as client:
-            r = await client.get(url)
+        r = await _get_btc_client().get(url)
         if r.status_code != 200:
             return None
         data = r.json()
-    except (httpx.RequestError, ValueError):
+    except (httpx.HTTPError, ValueError):
         return None
     out = {}
     for addr in addresses:
@@ -498,20 +509,20 @@ async def _fetch_btc_balances_batch(addresses: list[str]) -> dict[str, int] | No
 
 async def fetch_bitcoin_balance(address: str, api_key: str, btc_price: Decimal | None = None, providers: list[str] | None = None) -> dict:
     data = None
-    async with _shared() as client:
-        for attempt in range(2):
-            for base_url in providers or BTC_PUBLIC_APIS:
-                try:
-                    r = await client.get(f"{base_url}/address/{address}")
-                    if r.status_code == 200:
-                        data = r.json()
-                        break
-                except (httpx.RequestError, ValueError):
-                    continue
-            if data is not None:
-                break
-            if attempt == 0:
-                await asyncio.sleep(1.5 + random.random())
+    client = _get_btc_client()
+    for attempt in range(2):
+        for base_url in providers or BTC_PUBLIC_APIS:
+            try:
+                r = await client.get(f"{base_url}/address/{address}")
+                if r.status_code == 200:
+                    data = r.json()
+                    break
+            except (httpx.HTTPError, ValueError):
+                continue
+        if data is not None:
+            break
+        if attempt == 0:
+            await asyncio.sleep(0.5 + random.random())
     if data is None:
         raise AlchemyError("Não foi possível consultar o saldo de Bitcoin agora (serviço público indisponível).", 502)
     stats = data.get("chain_stats", {})
@@ -543,23 +554,37 @@ def _btc_token_from_raw(raw: int, btc_price: Decimal | None) -> dict:
     }
 
 
-async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 3, pause_event: asyncio.Event | None = None, on_batch=None) -> None:
+async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 12, pause_event: asyncio.Event | None = None, on_batch=None) -> None:
     # First try batching through blockchain.info (1 call covers up to BTC_BATCH_SIZE addresses).
     # Addresses it couldn't resolve fall back to the per-address esplora lookup (blockstream/mempool, with retry).
     prices = await _fetch_prices_by_symbol(["BTC"], api_key)
     btc_price = prices.get("BTC")
     batches = [addresses[i:i + BTC_BATCH_SIZE] for i in range(0, len(addresses), BTC_BATCH_SIZE)]
-    batch_sem = asyncio.Semaphore(2)
+    batch_sem = asyncio.Semaphore(4)
     fallback: list[str] = []
+    # If blockchain.info is blocked/unreachable from this host, stop hammering it after a few
+    # misses in a row and send the rest straight to the (faster, per-address) fallback below.
+    batch_state = {"consecutive_fails": 0, "disabled": False}
+    BATCH_FAIL_LIMIT = 3
 
     async def run_batch(batch):
+        if batch_state["disabled"]:
+            fallback.extend(batch)
+            return
         async with batch_sem:
             if pause_event is not None:
                 await pause_event.wait()
+            if batch_state["disabled"]:
+                fallback.extend(batch)
+                return
             result = await _fetch_btc_balances_batch(batch)
         if result is None:
+            batch_state["consecutive_fails"] += 1
+            if batch_state["consecutive_fails"] >= BATCH_FAIL_LIMIT:
+                batch_state["disabled"] = True
             fallback.extend(batch)
             return
+        batch_state["consecutive_fails"] = 0
         out = {}
         for addr in batch:
             raw = result.get(addr, 0)
@@ -587,6 +612,5 @@ async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_res
             except Exception:
                 res = {"error": "Falha inesperada ao consultar Bitcoin."}
             await on_result(addr, res)
-            await asyncio.sleep(0.2)
 
     await asyncio.gather(*(run_single(a, i) for i, a in enumerate(fallback)))
