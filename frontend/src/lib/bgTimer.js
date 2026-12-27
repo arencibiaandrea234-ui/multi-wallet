@@ -15,6 +15,11 @@ function getWorker() {
         done();
       }
     };
+    worker.onerror = worker.onmessageerror = () => {
+      worker = false;
+      pending.forEach((done) => done());
+      pending.clear();
+    };
   } catch {
     worker = false;
   }

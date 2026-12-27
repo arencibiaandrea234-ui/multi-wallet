@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="9" skipped="7" tests="33" time="11.741" timestamp="2026-12-27T12:51:16.448302+00:00" hostname="agent-env-61bc6b1b-4066-49d8-ba7f-4ec14eefb96e"><testcase classname="tests.test_app_auth" name="test_root_public" time="0.297" /><testcase classname="tests.test_app_auth" name="test_protected_no_token[/api/wallets]" time="0.139"><failure message="assert 200 == 401&#10; +  where 200 = &lt;Response [200]&gt;.status_code">path = '/api/wallets'
+
+    @pytest.mark.parametrize("path", PROTECTED)
+    def test_protected_no_token(path):
+        r = requests.get(f"{BASE_URL}{path}", timeout=30)
+&gt;       assert r.status_code == 401
+E       assert 200 == 401
+E        +  where 200 = &lt;Response [200]&gt;.status_code
+
+tests/test_app_auth.py:39: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_protected_no_token[/api/portfolio]" time="0.206"><failure message="assert 200 == 401&#10; +  where 200 = &lt;Response [200]&gt;.status_code">path = '/api/portfolio'
+
+    @pytest.mark.parametrize("path", PROTECTED)
+    def test_protected_no_token(path):
+        r = requests.get(f"{BASE_URL}{path}", timeout=30)
+&gt;       assert r.status_code == 401
+E       assert 200 == 401
+E        +  where 200 = &lt;Response [200]&gt;.status_code
+
+tests/test_app_auth.py:39: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_protected_no_token[/api/wallets/export.csv]" time="0.114"><failure message="assert 200 == 401&#10; +  where 200 = &lt;Response [200]&gt;.status_code">path = '/api/wallets/export.csv'
+
+    @pytest.mark.parametrize("path", PROTECTED)
+    def test_protected_no_token(path):
+        r = requests.get(f"{BASE_URL}{path}", timeout=30)
+&gt;       assert r.status_code == 401
+E       assert 200 == 401
+E        +  where 200 = &lt;Response [200]&gt;.status_code
+
+tests/test_app_auth.py:39: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_protected_no_token[/api/settings/status]" time="0.124"><failure message="assert 200 == 401&#10; +  where 200 = &lt;Response [200]&gt;.status_code">path = '/api/settings/status'
+
+    @pytest.mark.parametrize("path", PROTECTED)
+    def test_protected_no_token(path):
+        r = requests.get(f"{BASE_URL}{path}", timeout=30)
+&gt;       assert r.status_code == 401
+E       assert 200 == 401
+E        +  where 200 = &lt;Response [200]&gt;.status_code
+
+tests/test_app_auth.py:39: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_protected_no_token[/api/networks]" time="0.178"><failure message="assert 200 == 401&#10; +  where 200 = &lt;Response [200]&gt;.status_code">path = '/api/networks'
+
+    @pytest.mark.parametrize("path", PROTECTED)
+    def test_protected_no_token(path):
+        r = requests.get(f"{BASE_URL}{path}", timeout=30)
+&gt;       assert r.status_code == 401
+E       assert 200 == 401
+E        +  where 200 = &lt;Response [200]&gt;.status_code
+
+tests/test_app_auth.py:39: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_protected_no_token[/api/auth/me]" time="0.136"><failure message="assert 200 == 401&#10; +  where 200 = &lt;Response [200]&gt;.status_code">path = '/api/auth/me'
+
+    @pytest.mark.parametrize("path", PROTECTED)
+    def test_protected_no_token(path):
+        r = requests.get(f"{BASE_URL}{path}", timeout=30)
+&gt;       assert r.status_code == 401
+E       assert 200 == 401
+E        +  where 200 = &lt;Response [200]&gt;.status_code
+
+tests/test_app_auth.py:39: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_protected_invalid_token[/api/wallets]" time="0.190" /><testcase classname="tests.test_app_auth" name="test_protected_invalid_token[/api/portfolio]" time="0.120" /><testcase classname="tests.test_app_auth" name="test_protected_invalid_token[/api/wallets/export.csv]" time="0.118" /><testcase classname="tests.test_app_auth" name="test_protected_invalid_token[/api/settings/status]" time="0.136" /><testcase classname="tests.test_app_auth" name="test_protected_invalid_token[/api/networks]" time="0.125" /><testcase classname="tests.test_app_auth" name="test_protected_invalid_token[/api/auth/me]" time="0.124" /><testcase classname="tests.test_app_auth" name="test_write_routes_no_token" time="0.127"><failure message="AssertionError: assert 422 == 401&#10; +  where 422 = &lt;Response [422]&gt;.status_code&#10; +    where &lt;Response [422]&gt; = &lt;function post at 0xf89f8cd5f4c0&gt;('https://61bc6b1b-4066-49d8-ba7f-4ec14eefb96e.preview.emergentagent.com/api/wallets', json={'label': 'TEST_x', 'address': '0x1111111111111111111111111111111111111111'}, timeout=30)&#10; +      where &lt;function post at 0xf89f8cd5f4c0&gt; = requests.post">def test_write_routes_no_token():
+&gt;       assert requests.post(f"{BASE_URL}/api/wallets", json={"label": "TEST_x", "address": "0x" + "1" * 40}, timeout=30).status_code == 401
+E       AssertionError: assert 422 == 401
+E        +  where 422 = &lt;Response [422]&gt;.status_code
+E        +    where &lt;Response [422]&gt; = &lt;function post at 0xf89f8cd5f4c0&gt;('https://61bc6b1b-4066-49d8-ba7f-4ec14eefb96e.preview.emergentagent.com/api/wallets', json={'label': 'TEST_x', 'address': '0x1111111111111111111111111111111111111111'}, timeout=30)
+E        +      where &lt;function post at 0xf89f8cd5f4c0&gt; = requests.post
+
+tests/test_app_auth.py:50: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_wrong_login_then_correct" time="0.364"><failure message="assert 422 == 200&#10; +  where 422 = &lt;Response [422]&gt;.status_code">def test_wrong_login_then_correct():
+        r = _login(USER or "x", "wrong-pass")
+        assert r.status_code == 401
+        assert r.json()["detail"] == "Usuário ou senha incorretos."
+        r = _login("someoneelse", PWD or "x")
+        assert r.status_code == 401
+        r = _login((USER or "").upper())  # case-insensitive username
+&gt;       assert r.status_code == 200
+E       assert 422 == 200
+E        +  where 422 = &lt;Response [422]&gt;.status_code
+
+tests/test_app_auth.py:63: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_login_validation" time="0.119" /><testcase classname="tests.test_app_auth" name="test_protected_with_token[/api/wallets]" time="0.000"><skipped type="pytest.skip" message="APP_TEST_USER/APP_TEST_PASSWORD not set">/app/backend/tests/test_app_auth.py:75: APP_TEST_USER/APP_TEST_PASSWORD not set</skipped></testcase><testcase classname="tests.test_app_auth" name="test_protected_with_token[/api/portfolio]" time="0.000"><skipped type="pytest.skip" message="APP_TEST_USER/APP_TEST_PASSWORD not set">/app/backend/tests/test_app_auth.py:75: APP_TEST_USER/APP_TEST_PASSWORD not set</skipped></testcase><testcase classname="tests.test_app_auth" name="test_protected_with_token[/api/wallets/export.csv]" time="0.000"><skipped type="pytest.skip" message="APP_TEST_USER/APP_TEST_PASSWORD not set">/app/backend/tests/test_app_auth.py:75: APP_TEST_USER/APP_TEST_PASSWORD not set</skipped></testcase><testcase classname="tests.test_app_auth" name="test_protected_with_token[/api/settings/status]" time="0.000"><skipped type="pytest.skip" message="APP_TEST_USER/APP_TEST_PASSWORD not set">/app/backend/tests/test_app_auth.py:75: APP_TEST_USER/APP_TEST_PASSWORD not set</skipped></testcase><testcase classname="tests.test_app_auth" name="test_protected_with_token[/api/networks]" time="0.000"><skipped type="pytest.skip" message="APP_TEST_USER/APP_TEST_PASSWORD not set">/app/backend/tests/test_app_auth.py:75: APP_TEST_USER/APP_TEST_PASSWORD not set</skipped></testcase><testcase classname="tests.test_app_auth" name="test_protected_with_token[/api/auth/me]" time="0.000"><skipped type="pytest.skip" message="APP_TEST_USER/APP_TEST_PASSWORD not set">/app/backend/tests/test_app_auth.py:75: APP_TEST_USER/APP_TEST_PASSWORD not set</skipped></testcase><testcase classname="tests.test_app_auth" name="test_logout_invalidates" time="0.124"><failure message="assert 422 == 200&#10; +  where 422 = &lt;Response [422]&gt;.status_code">def test_logout_invalidates():
+        r = _login()
+&gt;       assert r.status_code == 200
+E       assert 422 == 200
+E        +  where 422 = &lt;Response [422]&gt;.status_code
+
+tests/test_app_auth.py:86: AssertionError</failure></testcase><testcase classname="tests.test_app_auth" name="test_wallet_crud_with_token" time="0.000"><skipped type="pytest.skip" message="APP_TEST_USER/APP_TEST_PASSWORD not set">/app/backend/tests/test_app_auth.py:96: APP_TEST_USER/APP_TEST_PASSWORD not set</skipped></testcase><testcase classname="tests.test_bulk_import" name="test_invalid_skipped" time="2.256" /><testcase classname="tests.test_bulk_import" name="test_bulk_ten" time="2.367" /><testcase classname="tests.test_bulk_import" name="test_all_invalid" time="0.064" /><testcase classname="tests.test_bulk_import" name="test_all_duplicates" time="0.124" /><testcase classname="tests.test_bulk_import" name="test_limits" time="0.427" /><testcase classname="tests.test_bulk_import" name="test_list_sorted_paginated" time="0.193" /><testcase classname="tests.test_bulk_import" name="test_get_single" time="0.187" /><testcase classname="tests.test_bulk_import" name="test_portfolio" time="0.125" /><testcase classname="tests.test_bulk_import" name="test_rescan" time="3.172" /></testsuite></testsuites>

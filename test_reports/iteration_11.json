@@ -1,0 +1,31 @@
+{
+  "summary": "I tested the fix for queue processing slowing down in a hidden tab (bgTimer.js Worker sleep and MessageChannel yield). Login works and /import loads with no console errors. On the 'Várias frases' tab, I added two text items to the queue (2 phrases, then 1 phrase), using new random BIP39 phrases so the wallets were not duplicates. Item 0 moved to checking ('0 de 10 verificadas') and then to done ('10 importadas'). The 45s pause countdown appeared. I then put the import tab in the background by opening a second page, bringing it to the front, and setting document.visibilityState to 'hidden' and document.hidden to true on the import page. In the background, the countdown fell evenly from 45 to 1 over about 44s (2s per 2s of wall time). Item 1 then started on its own (checking, then done, '5 importadas') about 46-48s after the tab was hidden. A Worker was created, with no Worker or blob errors; the only console warning was PostHog's bot notice. On /wallets, I clicked 'Verificar saldos', moved the tab to the background, and the 'Saldos atualizados' toast appeared after about 2s. Backend regression: test_bulk_import.py passed 9/9. I deleted all 15 test wallets afterwards by id. Limitation: headless Chromium does not reproduce Chrome's intensive throttling of background tabs (timers limited to about once a minute), so this shows there is no regression and the Worker path is used, not a real before/after timing comparison.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "tests/test_app_auth.py", "issue": "Problem in the existing tests, not in the app: 9 tests fail when run with conftest.py. The file reads APP_TEST_USER and APP_TEST_PASSWORD, which are not set (so login gets 422). conftest.py also adds a bearer token to every requests.Session call for the whole session, so the 'no token' tests get 200 instead of 401. Run on its own, test_bulk_import.py passes."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_bulk_import.py", "/app/test_reports/pytest/pytest_results_iter11.xml"],
+  "action_items": [
+    "Optional hardening in bgTimer.js: set worker.onerror (and an onmessageerror handler) to switch to fallback mode (worker=false) and finish any pending sleeps with setTimeout. Today the fallback only covers an exception thrown by new Worker(). If a CSP worker-src rule blocks blob: workers, or the worker fails later, the sleep() promises never resolve and the queue and polling hang without any error.",
+    "Optional: fix the test_app_auth.py harness (use the APP_LOGIN_USER/APP_LOGIN_PASSWORD env names and skip the conftest token injection for the 'no token' tests)."
+  ],
+  "critical_code_review_comments": [
+    "bgTimer.js: the fallback only catches an exception thrown when the Worker is created. An async worker error is not handled, which could leave the queue hanging without an error.",
+    "addToQueue still uses setTimeout(runQueue, 0). This is harmless: it is a single timer, not a chain, so intensive throttling does not apply.",
+    "A Worker timer does not help if Chrome freezes or discards the tab (Memory Saver). Consider telling the user to keep the tab open and not discarded during long imports.",
+    "The poll() loop is the same code in importQueueStore.js and ImportSeed.jsx (DRY). Consider moving it to a shared helper in lib."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (bulk import regression 9/9; test_app_auth failures are harness issues)", "frontend": "100%"},
+  "seed_data_creation": "15 wallets were created by the queue test (3 random phrases x 5 chains) and all 15 were deleted by id through DELETE /api/wallets/{id}.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Login: POST /api/auth/login {username,password} with the backend env APP_LOGIN_USER/APP_LOGIN_PASSWORD (set in the shell env). Make fresh random valid mnemonics with: cd /app/frontend && node -e 'const {Mnemonic,randomBytes}=require(\"ethers\");console.log(Mnemonic.fromEntropy(randomBytes(16)).phrase)'. Simulate a hidden tab: open a page2 in the same context, call bring_to_front(), and override document.visibilityState/hidden on the import page. Queue test IDs: import-queue-item-{i}-status and import-queue-pause. Never call DELETE /api/wallets (clears all wallets)."
+}
