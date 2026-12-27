@@ -12,7 +12,7 @@ import { api, errMsg } from "@/lib/api";
 import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
 import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
-import { MAX_WALLETS, PAUSE_SECONDS, useImportQueue } from "@/lib/importQueueStore";
+import { MAX_WALLETS, useImportQueue } from "@/lib/importQueueStore";
 import { useAuth } from "@/components/AuthGate";
 
 const ALLOWED_TYPES_BY_SCOPE = { btc_eth: ["evm", "bitcoin"] };
@@ -308,7 +308,7 @@ export default function ImportSeed() {
                 <Upload className="h-4 w-4" /> Carregar arquivos .txt
               </Button>
               <p className="text-xs text-muted-foreground">
-                Pode selecionar vários de uma vez, ou ir adicionando aos poucos: cada arquivo é processado um de cada vez, com uma pausa de {PAUSE_SECONDS}s entre eles. A fila continua rodando mesmo se você sair desta página — ao voltar, ela está do jeito que você deixou.
+                Pode selecionar vários de uma vez, ou ir adicionando aos poucos: assim que um arquivo termina de derivar e enviar, o próximo já começa, enquanto o anterior continua verificando os saldos em segundo plano. A fila continua rodando mesmo se você sair desta página — ao voltar, ela está do jeito que você deixou.
               </p>
             </div>
             <div className="space-y-2">

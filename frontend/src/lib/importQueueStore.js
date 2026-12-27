@@ -86,15 +86,6 @@ export function ImportQueueProvider({ children }) {
     setQueue((q) => q.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   };
 
-  const pauseBeforeNext = async () => {
-    const end = Date.now() + PAUSE_SECONDS * 1000;
-    while (Date.now() < end && queueRef.current.some((it) => it.status === "queued")) {
-      setPauseSecondsLeft(Math.ceil((end - Date.now()) / 1000));
-      await sleep(Math.min(1000, Math.max(50, end - Date.now())));
-    }
-    setPauseSecondsLeft(null);
-  };
-
   const processQueueItem = async (item) => {
     updateQueueItem(item.id, { status: "deriving", progress: { label: "Lendo frases…" } });
     const itemLines = splitPhraseLines(item.text);
@@ -151,7 +142,7 @@ export function ImportQueueProvider({ children }) {
     const totalDup = duplicates + dup;
     const result = { queued, duplicates: totalDup, invalid: totalInvalid };
     updateQueueItem(item.id, { status: "checking", result, progress: { id: job_id, total: queued, processed: 0, status: queued ? "running" : "done" } });
-    await watchJob(item, job_id, queued, result);
+    watchJob(item, job_id, queued, result); // not awaited: balance-checking runs on the server, doesn't block the next file's derivation
   };
 
   const watchJob = async (item, jobId, queued, result) => {
@@ -171,8 +162,7 @@ export function ImportQueueProvider({ children }) {
       while (true) {
         const next = queueRef.current.find((it) => it.status === "queued");
         if (!next) break;
-        await processQueueItem(next);
-        if (queueRef.current.some((it) => it.status === "queued")) await pauseBeforeNext();
+        await processQueueItem(next); // only derives + submits; balance-checking for this file keeps running in the background
       }
     } finally {
       runningRef.current = false;
@@ -184,17 +174,8 @@ export function ImportQueueProvider({ children }) {
     if (resumedRef.current) return;
     resumedRef.current = true;
     const checking = queueRef.current.filter((it) => it.status === "checking");
-    if (checking.length === 0 && !queueRef.current.some((it) => it.status === "queued")) return;
-    (async () => {
-      runningRef.current = true;
-      try {
-        for (const it of checking) await watchJob(it, it.progress.id, it.result?.queued ?? it.progress.total, it.result);
-        if (checking.length && queueRef.current.some((it) => it.status === "queued")) await pauseBeforeNext();
-      } finally {
-        runningRef.current = false;
-      }
-      runQueue();
-    })();
+    checking.forEach((it) => watchJob(it, it.progress.id, it.result?.queued ?? it.progress.total, it.result));
+    if (queueRef.current.some((it) => it.status === "queued")) runQueue();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
