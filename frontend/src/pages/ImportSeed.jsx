@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, errMsg } from "@/lib/api";
 import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
+import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
 import { MAX_WALLETS, PAUSE_SECONDS, useImportQueue } from "@/lib/importQueueStore";
 
 const POLL_MS = 1200;
@@ -157,7 +158,7 @@ export default function ImportSeed() {
         try {
           const job = await api.importJob(jobId);
           onTick(job);
-          if (job.status === "running") setTimeout(tick, POLL_MS);
+          if (job.status === "running") sleep(POLL_MS).then(tick);
           else resolve(job);
         } catch (err) {
           reject(err);
@@ -175,7 +176,7 @@ export default function ImportSeed() {
     setBusy1(true);
     setResult1(null);
     try {
-      await new Promise((r) => setTimeout(r, 0));
+      await yieldToEventLoop();
       const entries = [];
       for (let idx = 0; idx < count; idx++) {
         for (const e of deriveAllChainsAt(phrase, idx)) entries.push({ ...e, index: idx });

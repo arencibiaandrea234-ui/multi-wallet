@@ -9,6 +9,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { WalletPhraseModal } from "@/components/WalletPhraseModal";
 import { api, authApi, errMsg } from "@/lib/api";
 import { clearSeedSession } from "@/lib/seedSession";
+import { sleep } from "@/lib/bgTimer";
 import { shortAddr, usd } from "@/lib/format";
 
 const PAGE_SIZE = 50;
@@ -61,7 +62,7 @@ export const WalletsList = () => {
       const tick = async () => {
         try {
           const job = await api.importJob(job_id);
-          if (job.status === "running") setTimeout(tick, 1500);
+          if (job.status === "running") sleep(1500).then(tick);
           else {
             qc.invalidateQueries({ queryKey: ["wallets-page"] });
             qc.invalidateQueries({ queryKey: ["portfolio"] });

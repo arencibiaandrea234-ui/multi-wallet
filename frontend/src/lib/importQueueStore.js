@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { api, errMsg } from "@/lib/api";
 import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { saveAddressPhrases } from "@/lib/seedSession";
+import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
 
 export const MAX_WALLETS = 8000;
 export const PAUSE_SECONDS = 45;
@@ -36,7 +37,7 @@ export function ImportQueueProvider({ children }) {
         try {
           const job = await api.importJob(jobId);
           onTick(job);
-          if (job.status === "running") setTimeout(tick, POLL_MS);
+          if (job.status === "running") sleep(POLL_MS).then(tick);
           else resolve(job);
         } catch (err) {
           reject(err);
@@ -57,9 +58,10 @@ export function ImportQueueProvider({ children }) {
   };
 
   const pauseBeforeNext = async () => {
-    for (let s = PAUSE_SECONDS; s > 0; s--) {
-      setPauseSecondsLeft(s);
-      await new Promise((r) => setTimeout(r, 1000));
+    const end = Date.now() + PAUSE_SECONDS * 1000;
+    while (Date.now() < end) {
+      setPauseSecondsLeft(Math.ceil((end - Date.now()) / 1000));
+      await sleep(Math.min(1000, Math.max(50, end - Date.now())));
     }
     setPauseSecondsLeft(null);
   };
@@ -97,7 +99,7 @@ export function ImportQueueProvider({ children }) {
       for (const e of deriveAllChainsAt(phrase, 0)) entries.push({ ...e, phrase, lineNumber });
       if (i % 40 === 0) {
         updateQueueItem(item.id, { progress: { label: `Derivando ${i + 1} de ${toProcess.length}…`, pct: (i / toProcess.length) * 100 } });
-        await new Promise((r) => setTimeout(r, 0));
+        await yieldToEventLoop();
       }
     }
     updateQueueItem(item.id, { status: "importing", progress: { label: `Enviando ${entries.length} carteiras…`, pct: 100 } });
