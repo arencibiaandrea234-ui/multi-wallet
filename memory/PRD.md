@@ -204,3 +204,7 @@ Bug relatado: fila de importação (várias frases/arquivos) ia ficando cada vez
   - Lista de carteiras: já paginada no backend (50/página) e nunca renderiza mais que isso no DOM; fila de importação já mostra no máximo 30 ativos + 5 concluídos — confirmado que nenhuma tela monta milhares de linhas de uma vez.
   - Mantido: backend só grava carteira com `balance_usd > 0` (correção anterior) e isolamento por `owner_id` (correção anterior) — nenhuma mudança nesses dois pontos.
 - Testes novos: `backend/tests/test_cancel_stops_consumption.py` (cancelar para novas chamadas à Alchemy imediatamente, mesmo com chamadas já em voo). `test_per_user_isolation_no_zero.py` atualizado (mock ganhou `cancel_event`).
+
+### 2026-12-28 — Validação pelo agente de testes + ajuste cosmético
+- testing_agent confirmou: fila continua fluida ao colar vários arquivos em sequência (sem travar a textarea), progresso sobrevive a F5, derivação por worker não trava a UI, cancelamento para de consumir a Alchemy imediatamente (teste mockado), scan-config persiste por usuário com isolamento correto, regressão (login, isolamento, sem saldo zero, CSV, redes por perfil) toda verde. Não foi possível exercitar os botões de pausar/cancelar ao vivo na UI por falta de chave Alchemy real neste preview (coberto pelo teste de backend mockado).
+- Corrigido achado de prioridade baixa: em "uma frase, várias contas", uma falha no envio (ex.: sem chave Alchemy) deixava a barra de progresso congelada em "Derivando e enviando X de X…"; agora a barra é limpa quando o envio falha.

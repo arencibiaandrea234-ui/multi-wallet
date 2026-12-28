@@ -1,0 +1,52 @@
+{
+  "summary": "Focused test of the NEW import-queue architecture (fluidity, refresh resilience via IndexedDB, worker-based derivation, real cancel) plus the new scan-config/derive-concurrency settings and a quick regression pass. No Alchemy key in this preview, so every bulk-import returns 503 and queue items end in 'Erro' (expected/correct). UI fluidity, status progression, refresh persistence, clear-all and single-phrase worker derivation all verified. Cancel-stops-consumption and per-user isolation/no-zero verified via the in-process mocked pytest tests. scan-config persistence/validation/isolation verified with a new throwaway-DB test. Regression (login, isolation, no-zero, CSV export, profile networks, auth-required) all green.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "pytest in-process suite", "issue": "test_cancel_stops_consumption.py, test_per_user_isolation_no_zero.py and test_scan_config_persist.py each set os.environ['DB_NAME']/APP_LOGIN_USER at module import and bind server.db at first import. When collected together in one pytest process they clobber each other's env/DB (the last-imported file's APP_LOGIN_USER wins), so running them together fails at login (KeyError 'token'). Each PASSES when run alone. Test-infra limitation, not a product bug."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ImportSeed submitSingle (single-phrase tab)", "issue": "On a failed submit (e.g. 503 no Alchemy key), the error is shown via a transient toast but the ImportResult progress label stays frozen at 'Derivando e enviando 60 de 60…' with a full bar. busy1 is reset so the button re-enables, but the stale 'still working' progress is misleading. Cosmetic; consider clearing/replacing progress1 in the catch block.", "selector": "import-progress", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "passed_tests": [
+    "Bulk tab: 4-5 phrases pasted + submitted in rapid succession create 4 separate queue items; textarea stays fully responsive during/after (worker derivation, no main-thread freeze).",
+    "Queue status progression: 'Na fila' -> 'Derivando e enviando…' -> 'Erro' with the correct message 'Configure sua chave Alchemy em Configurações...' (checking/saldo states unreachable here because there is no Alchemy key).",
+    "Refresh (F5) persistence: 3 queued items survived a full page reload (texto preserved via IndexedDB, items re-rendered with their status) — PERSISTED=True.",
+    "'Limpar todos': cleared the queue to 0 items (no confirm dialog shown because items were in terminal 'Erro' state, i.e. no active jobs to warn about).",
+    "Single-phrase tab: valid 12-word mnemonic, 60 accounts -> worker derivation reached 'Derivando e enviando 60 de 60…' (100% bar) without freezing the UI.",
+    "pytest tests/test_cancel_stops_consumption.py -> PASSED (cancel immediately stops new Alchemy calls; job status 'cancelled'; nothing written).",
+    "pytest tests/test_per_user_isolation_no_zero.py -> PASSED (per-user owner_id isolation, per-profile enabled_networks, no wallet with balance_usd<=0, manual add refuses zero/403 on disabled network, clear wipes only caller's wallets).",
+    "pytest tests/test_scan_config_persist.py (new) -> PASSED (GET default 5; PUT 8 persists via GET; range 1-10 enforced 422; bad settings-token 401; per-user isolation: donas=8 does not affect bitcoin=5).",
+    "Live backend curl: GET /api/settings/scan-config requires settings session (401 'Defina uma senha'); PUT with concurrency 0 and 99 -> 422; POST /api/import-jobs/<unknown>/cancel -> 404.",
+    "Regression curl (bitcoin): GET /api/wallets 200 (total 0), GET /api/wallets/export.csv 200 text/csv with correct header row + BOM + filename, GET /api/profile/networks returns enabled=[eth-mainnet,bitcoin-mainnet], unauth GET /api/wallets -> 401, auth/me shows only bitcoin's 2 networks."
+  ],
+  "test_report_links": [
+    "/app/backend/tests/test_scan_config_persist.py",
+    "/app/backend/tests/test_cancel_stops_consumption.py",
+    "/app/backend/tests/test_per_user_isolation_no_zero.py"
+  ],
+  "action_items": [
+    "LOW/cosmetic: in ImportSeed.submitSingle catch block, clear or replace progress1 so a failed single import does not leave a frozen 'Derivando e enviando X de X…' bar.",
+    "Optional test-infra: the in-process pytest files cannot be collected together (shared os.environ + cached server module). Document that they must be run one file at a time, or refactor DB/env binding so they can coexist. Not a product bug."
+  ],
+  "critical_code_review_comments": [
+    "Derive/validation moved to Web Worker (deriveBatch.js/derive.worker.js) — confirmed main thread stays responsive while deriving 60 accounts and while queueing 4+ items. This directly addresses the reported freeze.",
+    "importQueueStore writes raw phrase text to IndexedDB (not sessionStorage) and persists only lightweight progress — confirmed via the F5 refresh test that items survive without the old growing-sessionStorage cost.",
+    "scan-config concurrency is validated server-side (ScanConfigIn ge=1 le=10) and stored per settings_doc_id (per-user) — good isolation. derive-concurrency is purely localStorage (key derive_concurrency_v1, clamped 2-4), no backend call, as intended.",
+    "Cancel path (test_cancel_stops_consumption) checks cancel_event before each Alchemy call and stops incrementing/writing — matches the reported fix requirement.",
+    "Could NOT exercise the live cancel/pause UI buttons or the 'Verificando saldos…' refresh-resilience path because they only render in the 'checking' state, which is unreachable without a real Alchemy key in this preview. These are covered by the mocked backend test instead."
+  ],
+  "updated_files": ["/app/backend/tests/test_scan_config_persist.py"],
+  "success_rate": {"backend": "100% (all 3 in-process tests pass individually; scan-config + regression curls green)", "frontend": "~95% (queue fluidity/persistence/clear-all/single-worker all pass; 1 cosmetic stale-progress nit; cancel/pause-in-checking not reachable without Alchemy key)"},
+  "test_credentials": "bitcoin / Ads102030@@ (only usable UI login in this preview; networks: eth-mainnet + bitcoin-mainnet). No APP_LOGIN_USER/PASSWORD and no real ALCHEMY_API_KEY configured.",
+  "seed_data_creation": "None persisted. All bulk-import attempts returned 503 (no Alchemy key); bitcoin still has 0 wallets. In-process tests use throwaway DBs. Real bitcoin settings doc was NOT given a settings password (left untouched).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "No Alchemy key in preview => every import ends in 'Erro', and the 'Verificando saldos…' (checking) state plus the cancel/pause UI buttons are unreachable via live UI; use the mocked in-process pytest for those. The ScanConfigPanel (scan + derive concurrency inputs) is only rendered after the user sets AND logs into a settings password; bitcoin has none, so to exercise that panel in the UI you must create a settings password (mutates the real account) — prefer the throwaway test test_scan_config_persist.py. In-process pytest files must be run ONE AT A TIME (shared os.environ/DB binding). Valid BIP39 test mnemonics used: 'abandon x11 about', 'legal winner thank year wave sausage worth useful legal winner thank yellow', 'letter advice cage absurd amount doctor acoustic avoid letter advice cage above', 'zoo x11 wrong'.",
+  "rca of the issue": "Original freeze RCA (per request, confirmed by code review): sessionStorage re-serialized the entire queue incl. raw file text on every progress tick, growing O(files) cost per update and worsening when tab lost focus (timers throttled, updates batched). Fix: raw text -> IndexedDB (lib/importDB.js), derivation -> Web Worker pool (lib/derive.worker.js, 2-4 parallel), sessionStorage holds only light progress. Verified: UI stays responsive while queueing many items and deriving 60 accounts; queue survives F5 via IndexedDB."
+}

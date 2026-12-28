@@ -234,6 +234,7 @@ export default function ImportSeed() {
       toast.success("Importação concluída");
     } catch (err) {
       toast.error(errMsg(err));
+      setProgress1(null);
     } finally {
       setBusy1(false);
     }
