@@ -345,6 +345,7 @@ export function ImportQueueProvider({ children }) {
   // Pauses every server job already created (checking or still waiting its FIFO turn) and freezes
   // derivation: no Alchemy call happens anywhere in the queue until resumeAllQueue is called.
   const pauseAllQueue = async () => {
+    allPausedRef.current = true; // set synchronously so an in-flight bulkImport's post-await check sees it right away
     setAllPaused(true);
     const jobIds = [...new Set(queueRef.current.filter((it) => it.jobIds?.length && !isFinal(it.status)).flatMap((it) => it.jobIds))];
     if (jobIds.length) {
@@ -355,6 +356,7 @@ export function ImportQueueProvider({ children }) {
   };
 
   const resumeAllQueue = async () => {
+    allPausedRef.current = false;
     const jobIds = [...new Set(queueRef.current.filter((it) => it.jobIds?.length && !isFinal(it.status)).flatMap((it) => it.jobIds))];
     if (jobIds.length) await Promise.all(jobIds.map((id) => api.resumeImportJob(id).catch(() => {})));
     setAllPaused(false);

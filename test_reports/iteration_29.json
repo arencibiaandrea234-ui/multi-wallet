@@ -1,0 +1,24 @@
+{
+  "summary": "Targeted retest of the iteration_28 HIGH race fix in importQueueStore.processQueueItem: if allPausedRef is true when bulkImport resolves, pauseImportJob(job_id) is called. RESULT: PASS. Method: logged in as bitcoin, opened /import bulk tab, uploaded TEST_600.txt (600 random BIP39 phrases). To hit the race every time, Playwright route-intercepted /api/wallets/bulk-import, let the server create the job, then held the response for 2.5s. Pausar tudo was clicked at t=2.11s, while chunk 1's bulkImport was still in flight. At that moment the server job 737405cc had existed since t=1.84s, but the client's jobIds list was still []. When the response was delivered at t=4.34s, the client sent POST /import-jobs/737405cc/pause at once (200). Mongo showed paused=True. During ~12s of pause the item stayed at 'Derivando e enviando 150 de 600 · 0 de 450 verificadas'; samples 2-12 were identical, no new bulk-import was sent, and the label flipped to 'Despausar tudo' with the paused note shown. Despausar tudo sent /resume (200) and the label went back to 'Pausar tudo'. Derivation continued 150->300->450->600 and created jobs 14145ec3, bc05eb4c and 267505a7. A second Pausar tudo was clicked while 267505a7's bulkImport was in flight. The existing 3 jobs got /pause right away, and 267505a7 got its /pause the moment its response arrived (t=26.05s), so the fix worked a second time. Mongo check of all 4 job ids: every one had paused=True and processed=0. The backend log (backend.out.log) shows a POST /import-jobs/{id}/pause for each of the 4. No console errors or page errors. Cleanup: about 43 jobs from another client were running on the account, so I did NOT press 'Limpar todos'. I cancelled only my 4 jobs via POST /api/import-jobs/{id}/cancel (all 200, now status=cancelled). Final processed = 0 for all 4, so no Alchemy quota was used.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Optional hardening (low): in pauseAllQueue, set allPausedRef.current = true synchronously before/along with setAllPaused(true). Right now the ref only updates on the next render, which leaves a tiny window (a bulkImport resolving between the click and the re-render) where the new check would read false. resumeAllQueue should likewise set allPausedRef.current = false.",
+    "Optional (low): reverse race. If the user clicks 'Despausar tudo' while the post-bulkImport pauseImportJob(job_id) is still awaiting, resumeAllQueue does not see that job yet (it is pushed to jobIds after the await). The job then stays paused while the UI shows running. Consider pushing job_id to jobIds before awaiting the pause, or re-checking allPausedRef after the pause and resuming if it has turned false.",
+    "FYI: the 1800 wallet addresses created by the 600-phrase test upload (labels 'Frase 12-28 13:15 L...') were kept as wallets by bulk-import. I did not delete them because I don't have their ids and deleting by label/prefix could touch user data. Main agent may want to check whether bulk-import leftovers from tests should be cleaned up."
+  ],
+  "critical_code_review_comments": [
+    "allPausedRef is synced from state during render (allPausedRef.current = allPaused), not when pauseAllQueue/resumeAllQueue set it. Set the ref directly in those handlers so the in-flight check is fully free of races."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100% (race fix verified 2/2 times: during the first chunk and during the last chunk)"},
+  "seed_data_creation": "Created and then cancelled 4 import jobs: 737405cc-b155-4b65-9e30-46d2ce397573, 14145ec3-64de-457e-8190-b4f2f587c7c2, bc05eb4c-a13c-4006-a0af-466e79250c8f, 267505a7-49c8-43f8-9c6b-cc972b5b4c77 (processed=0). Wallet rows from bulk-import (1350+450 addresses from the test file) remain.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "The race can be reproduced every time by page.route('**/api/wallets/bulk-import') with route.fetch() + sleep + route.fulfill, then clicking import-queue-pause-all while the response is held. /tmp/jobs.py has a Mongo checker (pass job ids). The account had about 43 running jobs from another client (status running, paused False); never use 'Limpar todos'."
+}
