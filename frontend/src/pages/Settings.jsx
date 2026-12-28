@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { settingsApi, errMsg } from "@/lib/api";
+import { NetworksPanel } from "@/components/NetworksPanel";
 import { getSettingsToken, saveSettingsToken, clearSettingsToken } from "@/lib/settingsSession";
 
 function CreatePasswordForm({ onCreated }) {
@@ -224,9 +225,11 @@ export default function Settings() {
         <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/15 text-primary"><KeyRound className="h-5 w-5" /></span>
         <div>
           <h1 className="text-xl font-semibold">Configurações</h1>
-          <p className="text-xs text-muted-foreground">Gerencie a chave da Alchemy usada por este painel.</p>
+          <p className="text-xs text-muted-foreground">Suas redes e a chave da Alchemy deste usuário.</p>
         </div>
       </div>
+
+      <div className="mb-8"><NetworksPanel /></div>
 
       {isLoading && <p className="text-sm text-muted-foreground">Carregando…</p>}
 

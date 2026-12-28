@@ -91,7 +91,8 @@ export const AuthGate = ({ children }) => {
 
   if (state === "checking") return null;
   if (state === "out") return <LoginScreen onLoggedIn={() => setState("checking")} />;
-  return <AuthCtx.Provider value={{ logout, networkScope: me?.network_scope, username: me?.username }}>{children}</AuthCtx.Provider>;
+  const refreshMe = () => authApi.me().then(setMe).catch(() => {});
+  return <AuthCtx.Provider value={{ logout, refreshMe, allowedTypes: me?.allowed_chain_types, enabledNetworks: me?.enabled_networks, username: me?.username }}>{children}</AuthCtx.Provider>;
 };
 
 export const useAuth = () => useContext(AuthCtx);

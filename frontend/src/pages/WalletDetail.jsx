@@ -108,6 +108,7 @@ export default function WalletDetail() {
           {assets.isLoading ? <Skeleton className="h-12 w-60" /> : a ? (
             <>
               <div className="font-mono-num text-4xl font-medium sm:text-5xl" data-testid="wallet-total">{usd(a.total_usd)}</div>
+              {a.empty && <p className="mt-2 text-xs text-orange-400" data-testid="wallet-empty-notice">Esta carteira está sem saldo nas redes habilitadas e sai da lista na próxima verificação de saldos.</p>}
               <p className="mt-2 text-xs text-muted-foreground">
                 {a.tokens.length} ativos com saldo{a.unpriced_count ? ` · ${a.unpriced_count} sem preço (fora do total)` : ""} · dados de {dateFmt(a.fetched_at)}
               </p>

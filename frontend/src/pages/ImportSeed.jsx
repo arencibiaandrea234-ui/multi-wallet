@@ -15,8 +15,6 @@ import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
 import { MAX_WALLETS, useImportQueue } from "@/lib/importQueueStore";
 import { useAuth } from "@/components/AuthGate";
 
-const ALLOWED_TYPES_BY_SCOPE = { btc_eth: ["evm", "bitcoin"] };
-const allowedTypesForScope = (scope) => ALLOWED_TYPES_BY_SCOPE[scope] || null;
 
 const POLL_MS = 1200;
 
@@ -114,8 +112,7 @@ function QueueItemRow({ item, index, onRemove, onTogglePause }) {
 
 export default function ImportSeed() {
   const nav = useNavigate();
-  const { networkScope } = useAuth();
-  const allowedTypes = allowedTypesForScope(networkScope);
+  const { allowedTypes = null, enabledNetworks = [] } = useAuth();
   const initialQueue = useImportQueue().queue;
   const [tab, setTab] = useState(() => (initialQueue.length > 0 ? "bulk" : "single"));
 
@@ -245,9 +242,7 @@ export default function ImportSeed() {
         <div>
           <h1 className="text-xl font-semibold">Importar por frase de recuperação</h1>
           <p className="text-xs text-muted-foreground">
-            {networkScope === "btc_eth"
-              ? "Gera contas Ethereum e Bitcoin (nativo e segwit) a partir de frases de 12 palavras."
-              : "Gera contas EVM (Ethereum, BNB Smart Chain, Polygon, Base, Arbitrum, Optimism, Avalanche), Solana, TRON e Bitcoin (nativo e segwit) a partir de frases de 12 palavras."}
+            Gera contas a partir de frases de 12 palavras e consulta saldo só nas suas redes habilitadas ({enabledNetworks.length} em Configurações → Minhas redes).
           </p>
         </div>
       </div>

@@ -94,8 +94,8 @@ def test_btc_login_and_wrong_password():
 def test_me_scopes(admin_tok, btc_tok):
     b = requests.get(f"{BASE_URL}/api/auth/me", headers=H(btc_tok), timeout=30).json()
     a = requests.get(f"{BASE_URL}/api/auth/me", headers=H(admin_tok), timeout=30).json()
-    assert b["network_scope"] == "btc_eth" and b["username"] == "bitcoin"
-    assert a["network_scope"] == "full"
+    assert sorted(b["enabled_networks"]) == ["bitcoin-mainnet", "eth-mainnet"] and b["username"] == "bitcoin"
+    assert len(a["enabled_networks"]) == 10
 
 
 # Networks by scope

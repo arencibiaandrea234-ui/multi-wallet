@@ -46,6 +46,8 @@ export const api = {
   assets: (id, refresh = false) => http.get(`/wallets/${id}/assets`, { params: { refresh } }).then((r) => r.data),
   transfers: (id, params) => http.get(`/wallets/${id}/transfers`, { params }).then((r) => r.data),
   bulkImport: (addresses) => http.post("/wallets/bulk-import", { addresses }).then((r) => r.data),
+  profileNetworks: () => http.get("/profile/networks").then((r) => r.data),
+  setProfileNetworks: (enabled) => http.put("/profile/networks", { enabled }).then((r) => r.data),
   rescan: () => http.post("/wallets/rescan").then((r) => r.data),
   importJobs: (ids) => http.get("/import-jobs", { params: { ids: ids.join(",") } }).then((r) => r.data),
   importJob: (id) => http.get(`/import-jobs/${id}`).then((r) => r.data),

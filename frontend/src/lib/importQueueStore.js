@@ -6,7 +6,6 @@ import { deriveBatch } from "@/lib/deriveBatch";
 import { isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
 import { useAuth } from "@/components/AuthGate";
 
-const ALLOWED_TYPES_BY_SCOPE = { btc_eth: ["evm", "bitcoin"] };
 import { saveAddressPhrases } from "@/lib/seedSession";
 import { sleep, yieldToEventLoop, keepTabAlive, releaseTabAlive } from "@/lib/bgTimer";
 
@@ -54,8 +53,7 @@ const ImportQueueContext = createContext(null);
 // when the user navigates away from /import and comes back later.
 export function ImportQueueProvider({ children }) {
   const qc = useQueryClient();
-  const { networkScope } = useAuth() || {};
-  const allowedTypes = ALLOWED_TYPES_BY_SCOPE[networkScope] || null;
+  const { allowedTypes = null } = useAuth() || {};
   const lastRefreshRef = useRef(0);
   const refreshData = (force) => {
     const now = Date.now();

@@ -69,7 +69,7 @@ export const AddWalletDialog = () => {
       <DialogContent data-testid="add-wallet-dialog" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Nova carteira</DialogTitle>
-          <DialogDescription>Somente endereço público. Aceita EVM (0x…), Bitcoin, Solana e TRON.</DialogDescription>
+          <DialogDescription>Somente endereço público. O saldo é verificado antes de salvar: carteiras sem saldo não são guardadas.</DialogDescription>
         </DialogHeader>
         <form
           className="space-y-5"
@@ -95,7 +95,7 @@ export const AddWalletDialog = () => {
             )}
           </div>
           <Button type="submit" data-testid="add-wallet-submit-button" className="w-full rounded-full" disabled={m.isPending || !label.trim() || !type || networks.length === 0}>
-            {m.isPending ? "Salvando…" : "Salvar carteira"}
+            {m.isPending ? "Verificando saldo…" : "Salvar carteira"}
           </Button>
         </form>
       </DialogContent>
