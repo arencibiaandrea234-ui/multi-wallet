@@ -219,6 +219,7 @@ export function ImportQueueProvider({ children }) {
         try {
           const { job_id, queued, duplicates, invalid: invalidCount } = await api.bulkImport(entries);
           if (isStopped(item.id)) { abort(); await api.cancelImportJob(job_id).catch(() => {}); return; }
+          if (allPausedRef.current) await api.pauseImportJob(job_id).catch(() => {}); // pause landed while this chunk's bulkImport was in flight
           jobIds.push(job_id);
           totalQueued += queued;
           totalDup += duplicates;
