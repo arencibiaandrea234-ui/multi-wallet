@@ -50,10 +50,10 @@ export const clearImportQueueStorage = () => {
 };
 const POLL_MS = 1200;
 const DERIVE_CHUNK = 150; // phrases per worker round-trip + submit sub-batch
-// Backpressure: derivation never runs far ahead of the server's balance checking (which handles one
-// job at a time per account). Otherwise hundreds of files would pile up server-side and in the UI.
-const MAX_PENDING_JOBS_PER_FILE = 3;
-const MAX_FILES_AWAITING_CHECK = 2;
+// Derivation and balance checking are independent: derivation flows file after file and only pauses if the
+// total backlog of unchecked jobs (all files together, ~150 phrases each) reaches this safety buffer, so
+// the server queue and memory can never grow without bound.
+const MAX_PENDING_JOBS_TOTAL = 40;
 const isFinal = (st) => st === "done" || st === "error" || st === "cancelled";
 
 const ImportQueueContext = createContext(null);
@@ -182,11 +182,11 @@ export function ImportQueueProvider({ children }) {
     const jobIds = [];
     let totalQueued = 0, totalDup = dup, totalInvalid = 0;
     const abort = () => { textCacheRef.current.delete(item.id); };
-    const pendingJobs = () => queueRef.current.find((it) => it.id === item.id)?.stats?.running ?? 0;
+    const pendingJobs = () => queueRef.current.reduce((n, it) => (it.jobIds?.length && !isFinal(it.status) ? n + (it.stats?.running ?? it.jobIds.length) : n), 0);
     for (let i = 0; i < toProcess.length; i += DERIVE_CHUNK) {
       if (isStopped(item.id)) return abort();
-      // wait for the server to catch up with what this file already sent before deriving/sending more
-      while (jobIds.length > 0 && pendingJobs() >= MAX_PENDING_JOBS_PER_FILE) {
+      // only pause if the whole backlog of unchecked jobs hit the safety buffer
+      while (pendingJobs() >= MAX_PENDING_JOBS_TOTAL) {
         if (isStopped(item.id)) return abort();
         await sleep(POLL_MS);
       }
@@ -241,11 +241,6 @@ export function ImportQueueProvider({ children }) {
         if (cancelledRef.current) break;
         const next = queueRef.current.find((it) => it.status === "queued");
         if (!next) break;
-        // don't start deriving the next file while two are already fully sent and still being checked
-        if (queueRef.current.filter((it) => it.status === "checking").length >= MAX_FILES_AWAITING_CHECK) {
-          await sleep(POLL_MS);
-          continue;
-        }
         await processQueueItem(next); // only derives + submits; balance-checking keeps running in the background
       }
     } finally {
