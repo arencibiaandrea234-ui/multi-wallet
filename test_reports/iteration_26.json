@@ -1,0 +1,51 @@
+{
+  "summary": "Focused validation of the NEW import-queue strict lifecycle (queued->deriving->checking->done/error/cancelled), backpressure, the new POST /api/import-jobs/cancel-all, and refresh/cancel/pause behaviour. To reach the 'Verificando saldos…' (checking) state in the preview (no real Alchemy key), a FAKE key was temporarily upserted into app_settings for the bitcoin user (removed + full state restored at the end). Used a generated set of 600 distinct valid BIP39 mnemonics (python 'mnemonic') split into 40-phrase chunks. Backend cancel-all tested via a new in-process ASGI pytest against a throwaway DB. Frontend lifecycle/backpressure/cancel/pause/F5/clear-all all verified live. Regression pytest (cancel-stops-consumption, per-user-isolation-no-zero, scan-config-persist) all green, run one file at a time. No product bugs found.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "passed_tests": [
+    "Backpressure: 7 files added rapidly via import-bulk-phrases-input + import-bulk-submit-button. Across 32 samples over ~48s, MAX items in 'Verificando saldos…'/'Aguardando verificação…' at once = 2 (MAX_FILES_AWAITING_CHECK), MAX in 'Derivando…' never exceeded 1; all others stay 'Na fila'.",
+    "No mixed state: 0 violations where an item titled 'Verificando saldos…' also showed 'Derivando e enviando X de Y…' in its progress line.",
+    "Done only after full send: items moved queued -> checking -> 'Concluído' (never completed before being fully submitted); done rows show 'N enviadas · 0 com saldo'.",
+    "import-queue-summary coherent and monotonic: 'X de Y arquivos concluídos · A de B carteiras verificadas · 0 com saldo' — no number moved backwards across all samples.",
+    "Pause/continue: import-queue-item-{idx}-pause-toggle on a checking item -> 'Pausado'; clicking again -> back to 'Verificando saldos…'.",
+    "F5 mid-processing: item in 'Verificando saldos…' survived a full reload (1 before / 1 after); queue intact (no item stuck in 'Derivando…' after reload; deriving reverts to 'Na fila' by design).",
+    "Cancel checking item: import-queue-item-{idx}-cancel -> 'Cancelado' with note 'nenhuma consulta adicional à Alchemy'; Mongo job status 'cancelled'.",
+    "Limpar todos (import-queue-clear-all) with active items: confirm() accepted, queue emptied (import-queue element removed, 0 rows); Mongo shows 0 'running' jobs for the owner afterwards.",
+    "POST /api/import-jobs/cancel-all (new pytest test_cancel_all_import_jobs.py, in-process ASGI + throwaway DB): returns {cancelled:2} for caller's running jobs, {cancelled:0} when none; 401 without token; a fictitious running job of another owner_id stays 'running' (isolation); nothing written to wallets.",
+    "Live curl: POST /api/import-jobs/cancel-all -> 401 without token, {cancelled:0} authed as bitcoin.",
+    "Single-phrase tab regression: valid 12-word mnemonic, 60 contas -> 180 addresses derived+submitted ('180 de 180 verificadas') with no UI freeze, then polling.",
+    "/settings loads correctly (Minhas redes shows Ethereum+Bitcoin enabled; password-create panel; no error elements).",
+    "No zero-balance persistence: after full run with a fake key (all balances come back 0/error), bitcoin has 0 wallets and there are 0 wallets with balance_usd<=0 across all owners.",
+    "pytest (one file at a time): test_cancel_stops_consumption.py PASS, test_per_user_isolation_no_zero.py PASS, test_scan_config_persist.py PASS, test_cancel_all_import_jobs.py PASS."
+  ],
+  "test_report_links": [
+    "/app/backend/tests/test_cancel_all_import_jobs.py",
+    "/app/backend/tests/test_cancel_stops_consumption.py",
+    "/app/backend/tests/test_per_user_isolation_no_zero.py",
+    "/app/backend/tests/test_scan_config_persist.py"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Strict lifecycle is well enforced in importQueueStore.startPoller: a 'deriving' item (or any job still 'running') is never promoted to done — only a fully-submitted 'checking' item with stats.status=='done' can finish. Verified live: no item reached 'Concluído' while still deriving.",
+    "Separation of item.jobIds / item.stats (server counters) from item.progress={label,pct} cleanly prevents the reported state-mixing; QueueItemRow renders derive progress only when status=='deriving' and server counters only when 'checking'. No mixed-state seen.",
+    "Backpressure constants (MAX_PENDING_JOBS_PER_FILE=3, MAX_FILES_AWAITING_CHECK=2) hold in practice: observed exactly 2 files in checking at once with the rest queued.",
+    "cancel-all correctly scopes to owner_id + status:'running' only, sets in-memory cancel/pause events, and updates DB atomically; confirmed another owner's running job is untouched.",
+    "Minor/cosmetic (carried from iter25, not retested): ImportSeed.submitSingle leaves a full progress label on the error path. Not a functional defect.",
+    "Note: the transient 'Derivando…' label is hard to sample for small files (40-phrase worker derivation completes in <1.5s), so the deriving->checking transition is near-instant; this is expected (fast worker), not a defect, and the <=1 invariant always held."
+  ],
+  "updated_files": ["/app/backend/tests/test_cancel_all_import_jobs.py"],
+  "success_rate": {"backend": "100% (cancel-all + 3 regression pytest files all pass individually; live cancel-all curl green)", "frontend": "100% (lifecycle, backpressure, no-mixed-state, pause/resume, cancel, F5 resilience, clear-all, single-phrase, /settings all pass)"},
+  "test_credentials": "bitcoin / Ads102030@@ (UI). No APP_LOGIN_USER/PASSWORD and no real ALCHEMY_API_KEY in preview. NOTE: /app/memory/test_credentials.md does NOT exist.",
+  "seed_data_creation": "TEMPORARY only, all reverted: (1) upserted a FAKE alchemy_api_key into app_settings id 'user:cc6c8744-...' for bitcoin to reach the 'checking' state — REMOVED and the empty doc deleted (bitcoin had no app_settings originally). (2) Test import_jobs created by bulk/single imports (bitcoin had 0 before) — all 8 deleted. Final state: bitcoin has 0 app_settings, 0 import_jobs, 0 wallets (original). No wallets with balance<=0 anywhere.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "To reach 'Verificando saldos…'/cancel/pause states in the preview you MUST set a fake Alchemy key for the user in Mongo (DB multi_wallet, app_settings, id 'user:<app_users id>', $set alchemy_api_key) because there is no real key; with the fake key all jobs end 'done' with 0 wallets (balances error/0). bitcoin user id = cc6c8744-11a3-4c51-b13b-e634f8ccebbf. Remember to remove the key AND delete the empty settings doc + any test import_jobs afterward (done here). The 'mnemonic' python package was pip-installed to generate /tmp/big_phrases.txt (600 distinct valid phrases) and /tmp/chunks.json (8x40). pytest must run ONE FILE AT A TIME (shared os.environ/DB binding across in-process test modules). Deriving state is near-instant for small files; sample faster or use 400-1500 line files if you must catch it.",
+  "rca of the issue": "Reported bug (queue messed up: multiple files 'Aguardando', a single item showing title 'Verificando saldos…' while its progress said 'Derivando e enviando 1050 de 1500…', derivation racing ahead of the one-job-per-user server checking). Fix validated: strict lifecycle (deriving uses item.progress, checking uses item.stats; only a fully-submitted checking item can complete), backpressure caps (max 3 pending jobs/file while deriving, max 2 files in checking before next file starts deriving), and the new cancel-all. Live testing with a fake key confirmed: never more than 1 deriving + 2 checking at once, zero mixed-state occurrences, monotonic global summary, and clean cancel/pause/F5/clear-all behaviour."
+}
