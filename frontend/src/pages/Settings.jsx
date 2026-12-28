@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { settingsApi, errMsg } from "@/lib/api";
+import { getDeriveConcurrency, setDeriveConcurrency } from "@/lib/deriveBatch";
 import { NetworksPanel } from "@/components/NetworksPanel";
 import { getSettingsToken, saveSettingsToken, clearSettingsToken } from "@/lib/settingsSession";
 
@@ -162,6 +163,73 @@ function AlchemyKeyPanel({ token, onUnauthorized }) {
   );
 }
 
+function ScanConfigPanel({ token, onUnauthorized }) {
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ["settings-scan-config"],
+    queryFn: () => settingsApi.getScanConfig(token),
+    retry: false,
+  });
+  const [concurrency, setConcurrency] = useState(5);
+  const [deriveConcurrency, setLocalDerive] = useState(getDeriveConcurrency());
+
+  useEffect(() => {
+    if (isError && error?.response?.status === 401) onUnauthorized();
+  }, [isError, error, onUnauthorized]);
+  useEffect(() => {
+    if (data) setConcurrency(data.concurrency);
+  }, [data]);
+
+  const m = useMutation({
+    mutationFn: () => settingsApi.setScanConfig(token, concurrency),
+    onSuccess: () => toast.success("Configuração de verificação salva"),
+    onError: (e) => {
+      if (e?.response?.status === 401) onUnauthorized();
+      else toast.error(errMsg(e));
+    },
+  });
+
+  return (
+    <div className="space-y-5 rounded-2xl border border-border p-5" data-testid="settings-scan-config-panel">
+      <p className="text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground">Velocidade das consultas</p>
+      <div className="space-y-2">
+        <Label htmlFor="scan-concurrency">Consultas simultâneas na Alchemy (1-10)</Label>
+        <Input
+          id="scan-concurrency"
+          type="number"
+          min={1}
+          max={10}
+          data-testid="settings-scan-concurrency-input"
+          value={isLoading ? "" : concurrency}
+          onChange={(e) => setConcurrency(Math.min(10, Math.max(1, Number(e.target.value) || 1)))}
+          disabled={isLoading}
+        />
+        <p className="text-xs text-muted-foreground">Mais simultâneas verifica mais rápido, mas aumenta a chance de limite de taxa (429) na sua chave.</p>
+        <Button className="w-full rounded-full" onClick={() => m.mutate()} disabled={m.isPending || isLoading} data-testid="settings-scan-concurrency-save">
+          {m.isPending ? "Salvando…" : "Salvar"}
+        </Button>
+      </div>
+      <div className="space-y-2 border-t border-border pt-4">
+        <Label htmlFor="derive-concurrency">Lotes em paralelo ao derivar frases (2-4, só este navegador)</Label>
+        <Input
+          id="derive-concurrency"
+          type="number"
+          min={2}
+          max={4}
+          data-testid="settings-derive-concurrency-input"
+          value={deriveConcurrency}
+          onChange={(e) => {
+            const v = Math.min(4, Math.max(2, Number(e.target.value) || 2));
+            setLocalDerive(v);
+            setDeriveConcurrency(v);
+            toast.success("Aplicado às próximas importações nesta aba");
+          }}
+        />
+        <p className="text-xs text-muted-foreground">Mais paralelo deriva mais rápido, mas usa mais CPU do navegador.</p>
+      </div>
+    </div>
+  );
+}
+
 function ChangePasswordForm({ token, onUnauthorized }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -248,6 +316,7 @@ export default function Settings() {
             </button>
           </div>
           <AlchemyKeyPanel token={token} onUnauthorized={handleUnauthorized} />
+          <ScanConfigPanel token={token} onUnauthorized={handleUnauthorized} />
           <ChangePasswordForm token={token} onUnauthorized={handleUnauthorized} />
         </div>
       )}

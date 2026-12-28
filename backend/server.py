@@ -245,6 +245,18 @@ class AlchemyKeyIn(BaseModel):
     api_key: str = Field(min_length=10, max_length=200)
 
 
+class ScanConfigIn(BaseModel):
+    concurrency: int = Field(ge=1, le=10)
+
+
+DEFAULT_SCAN_CONCURRENCY = 5
+
+
+async def _resolve_scan_concurrency(principal: dict) -> int:
+    doc = await db.app_settings.find_one({"id": principal["settings_doc_id"]}, {"_id": 0, "scan_concurrency": 1})
+    return (doc or {}).get("scan_concurrency") or DEFAULT_SCAN_CONCURRENCY
+
+
 async def _get_settings_doc(doc_id: str) -> dict:
     doc = await db.app_settings.find_one({"id": doc_id}, {"_id": 0})
     return doc or {"id": doc_id, "password_hash": None, "session_token": None, "session_expires_at": None, "alchemy_api_key": None}
@@ -347,8 +359,9 @@ async def _assets_for(wallet: dict, principal: dict, api_key: str, refresh: bool
 
 
 _job_pause_events: dict[str, asyncio.Event] = {}
+_job_cancel_events: dict[str, asyncio.Event] = {}  # set by POST /import-jobs/{id}/cancel: stops firing new Alchemy requests right away
 _owner_scan_locks: dict[str, asyncio.Lock] = {}  # balance checks run one job at a time per account (FIFO)
-_cancelled_jobs: set[str] = set()  # jobs whose wallets were wiped by "Limpar carteiras" while still running
+_cancelled_jobs: set[str] = set()  # jobs whose wallets were wiped by "Limpar carteiras" (or explicitly cancelled) while still running
 _background_tasks: set[asyncio.Task] = set()  # keeps fire-and-forget tasks (e.g. cache purge) alive until they finish
 
 
@@ -357,23 +370,29 @@ def _track_background(task: asyncio.Task) -> None:
     task.add_done_callback(_background_tasks.discard)
 
 
-async def _run_scan_job(job_id: str, items: List[dict], api_key: str, owner_id: str) -> None:
+async def _run_scan_job(job_id: str, items: List[dict], api_key: str, owner_id: str, concurrency: int = DEFAULT_SCAN_CONCURRENCY) -> None:
     by_addr = {it["address"]: it for it in items}
     evm_sol_items = [{"address": it["address"], "networks": it["networks"]} for it in items if it["chain_type"] in ("evm", "solana")]
     tron_addrs = [it["address"] for it in items if it["chain_type"] == "tron"]
     btc_addrs = [it["address"] for it in items if it["chain_type"] == "bitcoin"]
     pause_event = asyncio.Event()
     pause_event.set()
+    cancel_event = asyncio.Event()
     _job_pause_events[job_id] = pause_event
+    _job_cancel_events[job_id] = cancel_event
     lock = _owner_scan_locks.setdefault(owner_id, asyncio.Lock())
     try:
         async with lock:
             if not await db.import_jobs.find_one({"id": job_id}, {"_id": 1}):
                 return
+            if job_id in _cancelled_jobs:  # cancelled while still "waiting" for the lock: never fire a single request
+                await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "cancelled", "waiting": False}})
+                return
             await db.import_jobs.update_one({"id": job_id}, {"$set": {"waiting": False}})
-            await _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event)
+            await _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, cancel_event, concurrency)
     finally:
         _job_pause_events.pop(job_id, None)
+        _job_cancel_events.pop(job_id, None)
         _cancelled_jobs.discard(job_id)
         await db.import_jobs.update_one({"id": job_id}, {"$unset": {"items": ""}})  # only needed to resume after a restart; drop it once done
 
@@ -383,7 +402,7 @@ async def _run_scan_job(job_id: str, items: List[dict], api_key: str, owner_id: 
 # A candidate with "existing_id" (used by the rescan flow) refers to an already-stored wallet: it gets
 # updated if still funded, or deleted if it has gone to zero. A candidate with no "existing_id" (fresh
 # import) is only ever inserted when funded; if it comes back at zero it is simply never written at all.
-async def _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event) -> None:
+async def _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_addrs, btc_addrs, pause_event, cancel_event, concurrency: int = DEFAULT_SCAN_CONCURRENCY) -> None:
     state = {"processed": 0, "with_balance": 0, "retrying": False}
     errored: set[str] = set()
 
@@ -449,11 +468,11 @@ async def _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_
         btc = [a for a in btc_addrs if keep(a)]
         out = []
         if evm_sol:
-            out.append(alchemy.fetch_assets_bulk(evm_sol, api_key, on_chunk=on_chunk, pause_event=pause_event))
+            out.append(alchemy.fetch_assets_bulk(evm_sol, api_key, on_chunk=on_chunk, concurrency=concurrency, pause_event=pause_event, cancel_event=cancel_event))
         if tron:
-            out.append(alchemy.fetch_tron_balances_bulk(tron, api_key, on_single, pause_event=pause_event))
+            out.append(alchemy.fetch_tron_balances_bulk(tron, api_key, on_single, concurrency=max(1, concurrency - 2), pause_event=pause_event, cancel_event=cancel_event))
         if btc:
-            out.append(alchemy.fetch_bitcoin_balances_bulk(btc, api_key, on_single, pause_event=pause_event))
+            out.append(alchemy.fetch_bitcoin_balances_bulk(btc, api_key, on_single, concurrency=concurrency, pause_event=pause_event, cancel_event=cancel_event))
         return out
 
     try:
@@ -461,7 +480,7 @@ async def _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_
         if tasks:
             await asyncio.gather(*tasks)
         for _ in range(2):  # addresses that hit a rate limit get another pass once the provider calms down
-            if not errored:
+            if not errored or cancel_event.is_set():
                 break
             await asyncio.sleep(10)
             state["retrying"] = True
@@ -470,7 +489,7 @@ async def _scan_wallets(job_id, api_key, owner_id, by_addr, evm_sol_items, tron_
                 await asyncio.gather(*retry)
         # addresses still failing after every retry are dropped unconfirmed rather than kept forever:
         # re-running the same import (the phrase/address is still on the user's side) will check them again
-        await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "done"}})
+        await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "cancelled" if cancel_event.is_set() else "done"}})
     except Exception:
         logger.exception("scan job %s failed", job_id)
         await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "error"}})
@@ -582,6 +601,7 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
     job_id = str(uuid.uuid4())
     now_iso = datetime.now(timezone.utc).isoformat()
     api_key = await _resolve_alchemy_key(principal) if to_scan else None
+    concurrency = await _resolve_scan_concurrency(principal) if to_scan else DEFAULT_SCAN_CONCURRENCY
     items = [{k: v for k, v in c.items() if k != "address_key"} for c in to_scan]
     await db.import_jobs.insert_one({
         "id": job_id,
@@ -598,7 +618,7 @@ async def bulk_import_wallets(body: BulkImportIn, request: Request):
         "items": items,  # never surfaced as "carteiras"; only kept so a server restart can resume the scan
     })
     if items:
-        asyncio.create_task(_run_scan_job(job_id, items, api_key, owner_id))
+        asyncio.create_task(_run_scan_job(job_id, items, api_key, owner_id, concurrency))
     return {"job_id": job_id, "queued": len(items), "duplicates": duplicates, "invalid": invalid}
 
 
@@ -640,6 +660,24 @@ async def resume_import_job(job_id: str, request: Request):
     return await db.import_jobs.find_one({"id": job_id}, {"_id": 0, "items": 0})
 
 
+@api_router.post("/import-jobs/{job_id}/cancel")
+async def cancel_import_job(job_id: str, request: Request):
+    owner_id = request.state.principal["user_id"]
+    job = await db.import_jobs.find_one({"id": job_id, "owner_id": owner_id}, {"_id": 1, "status": 1})
+    if not job:
+        raise HTTPException(404, "Importação não encontrada.")
+    _cancelled_jobs.add(job_id)  # stop writing back any result already in flight
+    cancel_event = _job_cancel_events.get(job_id)
+    if cancel_event is not None:
+        cancel_event.set()  # stop firing new Alchemy requests right away
+    pause_event = _job_pause_events.get(job_id)
+    if pause_event is not None:
+        pause_event.set()  # unblock a paused job so it notices the cancellation instead of waiting forever
+    if job["status"] == "running":
+        await db.import_jobs.update_one({"id": job_id}, {"$set": {"status": "cancelled", "waiting": False, "paused": False}})
+    return await db.import_jobs.find_one({"id": job_id}, {"_id": 0, "items": 0})
+
+
 @api_router.post("/wallets/rescan", status_code=202)
 async def rescan_wallets(request: Request):
     principal = request.state.principal
@@ -655,13 +693,14 @@ async def rescan_wallets(request: Request):
     if not items:
         raise HTTPException(422, "Nenhuma carteira com redes habilitadas no seu perfil.")
     api_key = await _resolve_alchemy_key(principal)
+    concurrency = await _resolve_scan_concurrency(principal)
     job_id = str(uuid.uuid4())
     await db.import_jobs.insert_one({
         "id": job_id, "owner_id": owner_id, "total": len(items), "processed": 0, "with_balance": 0,
         "duplicates": 0, "invalid": 0, "status": "running", "waiting": True, "paused": False, "created_at": datetime.now(timezone.utc).isoformat(),
         "items": items,
     })
-    asyncio.create_task(_run_scan_job(job_id, items, api_key, owner_id))
+    asyncio.create_task(_run_scan_job(job_id, items, api_key, owner_id, concurrency))
     return {"job_id": job_id, "queued": len(items)}
 
 
@@ -954,6 +993,22 @@ async def set_alchemy_key(body: AlchemyKeyIn, request: Request, x_settings_token
     return {"configured": True, "preview": f"••••{api_key[-4:]}"}
 
 
+@api_router.get("/settings/scan-config")
+async def get_scan_config(request: Request, x_settings_token: Optional[str] = Header(default=None)):
+    principal = request.state.principal
+    await _require_settings_session(principal["settings_doc_id"], x_settings_token)
+    return {"concurrency": await _resolve_scan_concurrency(principal), "default": DEFAULT_SCAN_CONCURRENCY}
+
+
+@api_router.put("/settings/scan-config")
+async def set_scan_config(body: ScanConfigIn, request: Request, x_settings_token: Optional[str] = Header(default=None)):
+    principal = request.state.principal
+    doc_id = principal["settings_doc_id"]
+    await _require_settings_session(doc_id, x_settings_token)
+    await db.app_settings.update_one({"id": doc_id}, {"$set": {"scan_concurrency": body.concurrency}})
+    return {"concurrency": body.concurrency}
+
+
 APP_SESSION_TTL_HOURS = 24 * 7
 LOGIN_MAX_FAILS = 8
 LOGIN_LOCK_SECONDS = 60
@@ -1057,13 +1112,15 @@ async def _resume_scan_jobs() -> None:
             principal = {"user_id": owner, "username": owner, "enabled_networks": ALL_NETWORK_IDS, "settings_doc_id": SETTINGS_ID if owner == "admin" else f"user:{owner}"}
             try:
                 api_key = await _resolve_alchemy_key(principal) if items else None
+                concurrency = await _resolve_scan_concurrency(principal) if items else DEFAULT_SCAN_CONCURRENCY
             except HTTPException:
                 api_key = None
+                concurrency = DEFAULT_SCAN_CONCURRENCY
             if not items or not api_key:
                 await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"status": "done" if not items else "error", "waiting": False}})
                 continue
             await db.import_jobs.update_one({"id": job["id"]}, {"$set": {"paused": False, "processed": 0, "with_balance": 0}})
-            asyncio.create_task(_run_scan_job(job["id"], items, api_key, owner))
+            asyncio.create_task(_run_scan_job(job["id"], items, api_key, owner, concurrency))
     except Exception:
         logger.exception("could not resume scan jobs")
 

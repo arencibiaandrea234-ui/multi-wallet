@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Clock, Eye, EyeOff, KeyRound, Pause, Play, ShieldAlert, Trash2, Upload } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Pause, Play, ShieldAlert, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -9,9 +9,11 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, errMsg } from "@/lib/api";
-import { deriveAllChainsAt, isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { isValidMnemonic, splitPhraseLines } from "@/lib/mnemonic";
+import { deriveIndicesBatch } from "@/lib/deriveBatch";
 import { saveAddressPhrases } from "@/lib/seedSession";
-import { sleep, yieldToEventLoop } from "@/lib/bgTimer";
+import { yieldToEventLoop } from "@/lib/bgTimer";
+import { fetchJobsById, summarizeJobs } from "@/lib/multiJobScan";
 import { MAX_WALLETS, useImportQueue } from "@/lib/importQueueStore";
 import { useAuth } from "@/components/AuthGate";
 
@@ -48,24 +50,25 @@ function ImportResult({ progress, result, onViewWallets }) {
 
 const QUEUE_LABELS = {
   queued: "Na fila",
-  deriving: "Derivando frases…",
-  importing: "Enviando carteiras…",
+  deriving: "Derivando e enviando…",
   checking: "Verificando saldos…",
   done: "Concluído",
   error: "Erro",
+  cancelled: "Cancelado",
 };
 
-function QueueItemRow({ item, index, onRemove, onTogglePause }) {
+function QueueItemRow({ item, index, onRemove, onTogglePause, onCancel }) {
   const pct = item.progress?.total ? ((item.progress.processed || 0) / item.progress.total) * 100 : item.progress?.pct || 0;
   const isPaused = item.status === "checking" && item.progress?.paused;
   const isWaiting = item.status === "checking" && item.progress?.waiting && !isPaused;
+  const isActive = item.status !== "done" && item.status !== "error" && item.status !== "cancelled";
   return (
     <div className="rounded-2xl border border-border p-4" data-testid={`import-queue-item-${index}`}>
       <div className="flex items-center justify-between gap-3">
         <p className="truncate text-sm font-medium" data-testid={`import-queue-item-${index}-name`}>{item.name}</p>
         <div className="flex items-center gap-3">
           <span
-            className={`text-xs ${item.status === "error" ? "text-destructive" : item.status === "done" ? "text-emerald-400" : isPaused ? "text-amber-400" : "text-muted-foreground"}`}
+            className={`text-xs ${item.status === "error" ? "text-destructive" : item.status === "done" ? "text-emerald-400" : item.status === "cancelled" ? "text-muted-foreground" : isPaused ? "text-amber-400" : "text-muted-foreground"}`}
             data-testid={`import-queue-item-${index}-status`}
           >
             {isPaused ? "Pausado" : isWaiting ? "Aguardando verificação…" : QUEUE_LABELS[item.status] || item.status}
@@ -81,14 +84,25 @@ function QueueItemRow({ item, index, onRemove, onTogglePause }) {
               {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
             </button>
           )}
-          {item.status === "queued" && (
+          {item.status === "checking" && (
+            <button
+              type="button"
+              onClick={() => onCancel(item.id)}
+              data-testid={`import-queue-item-${index}-cancel`}
+              className="text-muted-foreground transition-colors hover:text-destructive"
+              aria-label="Cancelar verificação"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {isActive && item.status !== "checking" && (
             <button type="button" onClick={() => onRemove(item.id)} data-testid={`import-queue-item-${index}-remove`} className="text-muted-foreground transition-colors hover:text-destructive" aria-label="Remover da fila">
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
       </div>
-      {(item.status === "deriving" || item.status === "importing" || item.status === "checking") && (
+      {(item.status === "deriving" || item.status === "checking") && (
         <div className="mt-3 space-y-1.5">
           <div className="flex justify-between text-xs text-muted-foreground">
             <span>{isWaiting ? "Na fila para verificar saldos (um arquivo por vez)" : isPaused ? `Pausado · ${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas` : item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
@@ -102,6 +116,9 @@ function QueueItemRow({ item, index, onRemove, onTogglePause }) {
           {item.result.queued} importadas{item.result.duplicates ? `, ${item.result.duplicates} duplicadas` : ""}
           {item.result.invalid ? `, ${item.result.invalid} inválidas` : ""}.
         </p>
+      )}
+      {item.status === "cancelled" && (
+        <p className="mt-2 text-xs text-muted-foreground" data-testid={`import-queue-item-${index}-cancelled-note`}>Cancelado: nenhuma consulta adicional à Alchemy para este arquivo.</p>
       )}
       {item.status === "error" && item.error && (
         <p className="mt-2 text-xs text-destructive" data-testid={`import-queue-item-${index}-error`}>{item.error}</p>
@@ -128,9 +145,9 @@ export default function ImportSeed() {
   const fileRef = useRef(null);
   const [bulkText, setBulkText] = useState("");
   const [reveal2, setReveal2] = useState(false);
-  const { queue, pauseSecondsLeft, activeQueueCount, addToQueue, removeFromQueue, clearFinishedFromQueue, clearAllQueue, togglePauseItem } = useImportQueue();
+  const { queue, activeQueueCount, addToQueue, removeFromQueue, cancelItem, clearFinishedFromQueue, clearAllQueue, togglePauseItem } = useImportQueue();
   const visibleQueue = useMemo(() => {
-    const isFin = (it) => it.status === "done" || it.status === "error";
+    const isFin = (it) => it.status === "done" || it.status === "error" || it.status === "cancelled";
     const finishedIds = new Set(queue.filter(isFin).slice(-5).map((it) => it.id));
     const activeIds = new Set(queue.filter((it) => !isFin(it)).slice(0, 30).map((it) => it.id));
     const rows = [];
@@ -169,21 +186,6 @@ export default function ImportSeed() {
   }, [lines]);
   const overCap = validPhrases.length > MAX_WALLETS;
 
-  const poll = (jobId, onTick) =>
-    new Promise((resolve, reject) => {
-      const tick = async () => {
-        try {
-          const job = await api.importJob(jobId);
-          onTick(job);
-          if (job.status === "running") sleep(POLL_MS).then(tick);
-          else resolve(job);
-        } catch (err) {
-          reject(err);
-        }
-      };
-      tick();
-    });
-
   const submitSingle = async (e) => {
     e.preventDefault();
     if (!valid) {
@@ -193,19 +195,41 @@ export default function ImportSeed() {
     setBusy1(true);
     setResult1(null);
     try {
-      await yieldToEventLoop();
+      const indices = Array.from({ length: count }, (_, i) => i);
+      const DERIVE_CHUNK = 150;
       const entries = [];
-      for (let idx = 0; idx < count; idx++) {
-        for (const e of deriveAllChainsAt(phrase, idx, allowedTypes)) entries.push({ ...e, index: idx });
+      const phrasesByAddr = new Map();
+      let jobIds = [];
+      let totalQueued = 0, totalDup = 0, totalInvalid = 0;
+      for (let i = 0; i < indices.length; i += DERIVE_CHUNK) {
+        const chunk = indices.slice(i, i + DERIVE_CHUNK);
+        const results = await deriveIndicesBatch(phrase, chunk, allowedTypes);
+        const chunkEntries = [];
+        results.forEach((list, k) => {
+          for (const en of list) { chunkEntries.push({ address: en.address, chain_type: en.chain_type, derivation_index: chunk[k], label: `Conta ${chunk[k]} ${en.labelTag}` }); phrasesByAddr.set(en.address, phrase); }
+        });
+        entries.push(...chunkEntries);
+        const done = Math.min(i + DERIVE_CHUNK, indices.length);
+        setProgress1({ label: `Derivando e enviando ${done} de ${indices.length}…`, pct: (done / indices.length) * 100 });
+        if (chunkEntries.length > 0) {
+          const { job_id, queued, duplicates, invalid } = await api.bulkImport(chunkEntries);
+          jobIds.push(job_id);
+          totalQueued += queued;
+          totalDup += duplicates;
+          totalInvalid += invalid;
+        }
+        await yieldToEventLoop();
       }
-      const { job_id, queued, duplicates, invalid } = await api.bulkImport(
-        entries.map((en) => ({ address: en.address, chain_type: en.chain_type, derivation_index: en.index, label: `Conta ${en.index} ${en.labelTag}` }))
-      );
-      saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase })));
-      setProgress1({ total: queued, processed: 0, status: queued ? "running" : "done" });
-      const job = queued ? await poll(job_id, setProgress1) : await api.importJob(job_id);
-      setProgress1(job);
-      setResult1({ queued, duplicates, invalid, job });
+      saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: phrasesByAddr.get(en.address) })));
+      setProgress1({ total: totalQueued, processed: 0, status: totalQueued ? "running" : "done" });
+      while (jobIds.length > 0) {
+        const byId = await fetchJobsById(jobIds);
+        const summary = summarizeJobs(jobIds, byId);
+        setProgress1(summary);
+        if (summary.status !== "running") break;
+        await new Promise((r) => setTimeout(r, POLL_MS));
+      }
+      setResult1({ queued: totalQueued, duplicates: totalDup, invalid: totalInvalid });
       setPhrase("");
       toast.success("Importação concluída");
     } catch (err) {
@@ -365,15 +389,10 @@ export default function ImportSeed() {
                 <p className="text-xs text-muted-foreground" data-testid="import-queue-hidden-finished">{visibleQueue.hiddenFinished} concluídos/com erro ocultos</p>
               )}
               {visibleQueue.rows.map(({ item, idx }) => (
-                <QueueItemRow key={item.id} item={item} index={idx} onRemove={removeFromQueue} onTogglePause={togglePauseItem} />
+                <QueueItemRow key={item.id} item={item} index={idx} onRemove={removeFromQueue} onTogglePause={togglePauseItem} onCancel={cancelItem} />
               ))}
               {visibleQueue.hiddenActive > 0 && (
                 <p className="text-xs text-muted-foreground" data-testid="import-queue-hidden-active">+ {visibleQueue.hiddenActive} aguardando na fila (continuam rodando)</p>
-              )}
-              {pauseSecondsLeft !== null && (
-                <p className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="import-queue-pause">
-                  <Clock className="h-3.5 w-3.5" /> Pausando {pauseSecondsLeft}s antes do próximo arquivo da fila…
-                </p>
               )}
               {queue.some((it) => it.status === "done") && (
                 <Button variant="outline" className="w-full rounded-full" data-testid="import-queue-view-wallets-button" onClick={() => nav("/")}>

@@ -254,15 +254,19 @@ def _chunk_by_network_budget(items: list[dict], max_addresses: int = 3, max_netw
     return chunks
 
 
-async def fetch_assets_bulk(items: list[dict], api_key: str, on_chunk=None, concurrency: int = 10, pause_event: asyncio.Event | None = None) -> None:
+async def fetch_assets_bulk(items: list[dict], api_key: str, on_chunk=None, concurrency: int = 10, pause_event: asyncio.Event | None = None, cancel_event: asyncio.Event | None = None) -> None:
     url = f"{HOST}/data/v1/{api_key}/assets/tokens/by-address"
     sem = asyncio.Semaphore(concurrency)
     chunks = _chunk_by_network_budget(items)
 
     async def run(chunk):
         async with sem:
+            if cancel_event is not None and cancel_event.is_set():
+                return  # cancelled: never fire this request, stop consuming the quota right away
             if pause_event is not None:
                 await pause_event.wait()
+            if cancel_event is not None and cancel_event.is_set():
+                return
             try:
                 data = await _request(
                     "POST",
@@ -462,15 +466,19 @@ async def fetch_tron_balance(address: str, api_key: str, trx_price: Decimal | No
     return {"tokens": tokens, "partial_errors": [], "error": None}
 
 
-async def fetch_tron_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 8, pause_event: asyncio.Event | None = None) -> None:
+async def fetch_tron_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 8, pause_event: asyncio.Event | None = None, cancel_event: asyncio.Event | None = None) -> None:
     prices = await _fetch_prices_by_symbol(["TRX"], api_key)
     trx_price = prices.get("TRX")
     sem = asyncio.Semaphore(concurrency)
 
     async def run(addr):
         async with sem:
+            if cancel_event is not None and cancel_event.is_set():
+                return
             if pause_event is not None:
                 await pause_event.wait()
+            if cancel_event is not None and cancel_event.is_set():
+                return
             try:
                 res = await fetch_tron_balance(addr, api_key, trx_price=trx_price)
             except AlchemyError as e:
@@ -512,7 +520,7 @@ async def fetch_bitcoin_balance(address: str, api_key: str, btc_price: Decimal |
     return {"tokens": tokens, "partial_errors": [], "error": None}
 
 
-async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 10, pause_event: asyncio.Event | None = None) -> None:
+async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_result, concurrency: int = 10, pause_event: asyncio.Event | None = None, cancel_event: asyncio.Event | None = None) -> None:
     # Alchemy's UTXO API has no bulk endpoint: one request per address, same concurrency/retry/
     # backoff machinery as everything else that goes through _request.
     prices = await _fetch_prices_by_symbol(["BTC"], api_key)
@@ -521,8 +529,12 @@ async def fetch_bitcoin_balances_bulk(addresses: list[str], api_key: str, on_res
 
     async def run(addr):
         async with sem:
+            if cancel_event is not None and cancel_event.is_set():
+                return
             if pause_event is not None:
                 await pause_event.wait()
+            if cancel_event is not None and cancel_event.is_set():
+                return
             try:
                 res = await fetch_bitcoin_balance(addr, api_key, btc_price=btc_price)
             except AlchemyError as e:

@@ -53,6 +53,7 @@ export const api = {
   importJob: (id) => http.get(`/import-jobs/${id}`).then((r) => r.data),
   pauseImportJob: (id) => http.post(`/import-jobs/${id}/pause`).then((r) => r.data),
   resumeImportJob: (id) => http.post(`/import-jobs/${id}/resume`).then((r) => r.data),
+  cancelImportJob: (id) => http.post(`/import-jobs/${id}/cancel`).then((r) => r.data),
 };
 
 const authHeader = (token) => ({ headers: { "X-Settings-Token": token } });
@@ -66,4 +67,6 @@ export const settingsApi = {
     http.post("/settings/change-password", { current_password, new_password }, authHeader(token)).then((r) => r.data),
   getAlchemyKey: (token) => http.get("/settings/alchemy-key", authHeader(token)).then((r) => r.data),
   setAlchemyKey: (token, api_key) => http.put("/settings/alchemy-key", { api_key }, authHeader(token)).then((r) => r.data),
+  getScanConfig: (token) => http.get("/settings/scan-config", authHeader(token)).then((r) => r.data),
+  setScanConfig: (token, concurrency) => http.put("/settings/scan-config", { concurrency }, authHeader(token)).then((r) => r.data),
 };

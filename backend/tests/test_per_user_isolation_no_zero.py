@@ -25,7 +25,7 @@ def evm(i):
     return "0x" + f"{i:040x}"
 
 
-async def fake_bulk(items, api_key, on_chunk=None, concurrency=10, pause_event=None):
+async def fake_bulk(items, api_key, on_chunk=None, concurrency=10, pause_event=None, cancel_event=None):
     SEEN.append((api_key, [(i["address"], tuple(i["networks"])) for i in items]))
     res = {}
     for it in items:
