@@ -214,3 +214,7 @@ Relato (vídeo do VPS): 500 arquivos × 1500 frases; vários itens "Aguardando v
 - Causas: item virava `checking` no meio da derivação e o rótulo de derivação sobrescrevia `progress.jobIds` (flip-flop; podia concluir antes de derivar tudo); sem controle de fluxo (derivação corria na frente do servidor, que verifica 1 job por vez por usuário).
 - Correção (frontend/src/lib/importQueueStore.js, multiJobScan.js, pages/ImportSeed.jsx; backend/server.py): ciclo estrito queued→deriving→checking→done/error/cancelled; `item.jobIds` e `item.stats` separados de `item.progress`; só item totalmente enviado pode concluir; backpressure (≤3 jobs pendentes por arquivo, ≤2 arquivos em checking); resumo global da fila; `POST /api/import-jobs/cancel-all` usado por "Limpar todos"; no refresh, itens derivando voltam a "Na fila" e jobs parciais antigos são cancelados. Chave de sessionStorage da fila agora `import_queue_v3`.
 - Verificado pelo testing_agent (iteration_26): máx. 1 derivando, máx. 2 verificando, 0 estados misturados, resumo monotônico, pausa/cancelar/F5/limpar todos OK, cancel-all isolado por owner.
+
+### 2026-12-28 — Projeto trazido novamente (3ª vez) e dependências instaladas
+- `.env` do backend/frontend recriados; `pip install -r requirements.txt` + `base58`; `yarn install`. Backend e frontend rodando via supervisor. Nenhuma mudança de código.
+- Pendente: ALCHEMY_API_KEY (e opcionalmente APP_LOGIN_USER/APP_LOGIN_PASSWORD) não configuradas neste preview.
