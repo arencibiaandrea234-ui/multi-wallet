@@ -50,7 +50,7 @@ function ImportResult({ progress, result, onViewWallets }) {
 
 const QUEUE_LABELS = {
   queued: "Na fila",
-  deriving: "Derivando e enviando…",
+  deriving: "Derivando…",
   checking: "Verificando saldos…",
   done: "Concluído",
   error: "Erro",
@@ -58,10 +58,13 @@ const QUEUE_LABELS = {
 };
 
 function QueueItemRow({ item, index, onRemove, onTogglePause, onCancel }) {
-  const pct = item.progress?.total ? ((item.progress.processed || 0) / item.progress.total) * 100 : item.progress?.pct || 0;
-  const isPaused = item.status === "checking" && item.progress?.paused;
-  const isWaiting = item.status === "checking" && item.progress?.waiting && !isPaused;
-  const isActive = item.status !== "done" && item.status !== "error" && item.status !== "cancelled";
+  const st = item.stats;
+  const isDeriving = item.status === "deriving";
+  const isChecking = item.status === "checking";
+  const pct = isDeriving ? item.progress?.pct || 0 : st?.total ? ((st.processed || 0) / st.total) * 100 : 0;
+  const isPaused = isChecking && st?.paused;
+  const isWaiting = isChecking && st?.waiting && !isPaused;
+  const isActive = !["done", "error", "cancelled"].includes(item.status);
   return (
     <div className="rounded-2xl border border-border p-4" data-testid={`import-queue-item-${index}`}>
       <div className="flex items-center justify-between gap-3">
@@ -95,26 +98,34 @@ function QueueItemRow({ item, index, onRemove, onTogglePause, onCancel }) {
               <X className="h-3.5 w-3.5" />
             </button>
           )}
-          {isActive && item.status !== "checking" && (
+          {isActive && !isChecking && (
             <button type="button" onClick={() => onRemove(item.id)} data-testid={`import-queue-item-${index}-remove`} className="text-muted-foreground transition-colors hover:text-destructive" aria-label="Remover da fila">
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
       </div>
-      {(item.status === "deriving" || item.status === "checking") && (
+      {(isDeriving || isChecking) && (
         <div className="mt-3 space-y-1.5">
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>{isWaiting ? "Na fila para verificar saldos (um arquivo por vez)" : isPaused ? `Pausado · ${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas` : item.progress?.label || `${item.progress?.processed || 0} de ${item.progress?.total || 0} verificadas`}</span>
-            {item.progress?.with_balance !== undefined && <span>{item.progress.with_balance} com saldo</span>}
+            <span>
+              {isDeriving
+                ? `${item.progress?.label || "Lendo frases…"}${st?.total ? ` · ${st.processed || 0} de ${st.total} verificadas` : ""}`
+                : isPaused
+                  ? `Pausado · ${st?.processed || 0} de ${st?.total || 0} verificadas`
+                  : isWaiting
+                    ? "Aguardando a vez para verificar saldos"
+                    : `${st?.processed || 0} de ${st?.total || 0} verificadas`}
+            </span>
+            <span>{st?.with_balance || 0} com saldo</span>
           </div>
           <Progress value={pct} />
         </div>
       )}
       {item.status === "done" && item.result && (
         <p className="mt-2 text-xs text-muted-foreground" data-testid={`import-queue-item-${index}-result`}>
-          {item.result.queued} importadas{item.result.duplicates ? `, ${item.result.duplicates} duplicadas` : ""}
-          {item.result.invalid ? `, ${item.result.invalid} inválidas` : ""}.
+          {item.result.queued} enviadas · {item.stats?.with_balance || 0} com saldo{item.result.duplicates ? ` · ${item.result.duplicates} duplicadas` : ""}
+          {item.result.invalid ? ` · ${item.result.invalid} inválidas` : ""}.
         </p>
       )}
       {item.status === "cancelled" && (
@@ -386,6 +397,11 @@ export default function ImportSeed() {
                   </button>
                 </div>
               </div>
+              <p className="text-xs text-muted-foreground" data-testid="import-queue-summary">
+                {queue.filter((it) => it.status === "done").length} de {queue.length} arquivos concluídos ·{" "}
+                {queue.reduce((a, it) => a + (it.stats?.processed || 0), 0)} de {queue.reduce((a, it) => a + (it.stats?.total || 0), 0)} carteiras verificadas ·{" "}
+                <span className="text-emerald-400">{queue.reduce((a, it) => a + (it.stats?.with_balance || 0), 0)} com saldo</span>
+              </p>
               {visibleQueue.hiddenFinished > 0 && (
                 <p className="text-xs text-muted-foreground" data-testid="import-queue-hidden-finished">{visibleQueue.hiddenFinished} concluídos/com erro ocultos</p>
               )}

@@ -53,6 +53,7 @@ export const api = {
   importJob: (id) => http.get(`/import-jobs/${id}`).then((r) => r.data),
   pauseImportJob: (id) => http.post(`/import-jobs/${id}/pause`).then((r) => r.data),
   resumeImportJob: (id) => http.post(`/import-jobs/${id}/resume`).then((r) => r.data),
+  cancelAllImportJobs: () => http.post("/import-jobs/cancel-all").then((r) => r.data),
   cancelImportJob: (id) => http.post(`/import-jobs/${id}/cancel`).then((r) => r.data),
 };
 

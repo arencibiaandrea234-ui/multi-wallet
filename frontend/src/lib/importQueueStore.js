@@ -12,7 +12,7 @@ import { saveAddressPhrases } from "@/lib/seedSession";
 import { sleep, yieldToEventLoop, keepTabAlive, releaseTabAlive } from "@/lib/bgTimer";
 
 export const MAX_WALLETS = 8000;
-const STORAGE_KEY = "import_queue_v2";
+const STORAGE_KEY = "import_queue_v3";
 
 // Raw file text never lives in this (lightweight) persisted state — see lib/importDB.js. A "queued" item
 // just means its text is still in IndexedDB and derivation hasn't produced anything yet.
@@ -22,7 +22,8 @@ const loadQueue = () => {
     return raw.map((it) => {
       if (it.status === "done" || it.status === "error" || it.status === "cancelled") return it;
       if (it.status === "checking") return it; // backend jobs keep running regardless of this tab
-      return { ...it, status: "queued", progress: null }; // was mid-derivation on reload: text is still in IndexedDB, restart it
+      // was mid-derivation on reload: text is still in IndexedDB, restart it (its half-sent jobs get cancelled on mount)
+      return { ...it, status: "queued", progress: null, stats: null, jobIds: [], staleJobIds: it.jobIds || [] };
     });
   } catch {
     return [];
@@ -49,6 +50,11 @@ export const clearImportQueueStorage = () => {
 };
 const POLL_MS = 1200;
 const DERIVE_CHUNK = 150; // phrases per worker round-trip + submit sub-batch
+// Backpressure: derivation never runs far ahead of the server's balance checking (which handles one
+// job at a time per account). Otherwise hundreds of files would pile up server-side and in the UI.
+const MAX_PENDING_JOBS_PER_FILE = 3;
+const MAX_FILES_AWAITING_CHECK = 2;
+const isFinal = (st) => st === "done" || st === "error" || st === "cancelled";
 
 const ImportQueueContext = createContext(null);
 
@@ -85,16 +91,16 @@ export function ImportQueueProvider({ children }) {
   }, [queue]);
 
   const pollerRef = useRef(false);
-  // One loop for every file being checked: a single batched request per tick instead of one request per file/job.
+  // One loop for every file with server jobs: a single batched request per tick for all of them.
   const startPoller = async () => {
     if (pollerRef.current) return;
     pollerRef.current = true;
     try {
       while (true) {
         if (cancelledRef.current) break;
-        const checking = queueRef.current.filter((it) => it.status === "checking" && it.progress?.jobIds?.length);
-        if (checking.length === 0) break;
-        const allJobIds = [...new Set(checking.flatMap((it) => it.progress.jobIds))];
+        const tracked = queueRef.current.filter((it) => (it.status === "checking" || it.status === "deriving") && it.jobIds?.length);
+        if (tracked.length === 0) break;
+        const allJobIds = [...new Set(tracked.flatMap((it) => it.jobIds))];
         let byId;
         try {
           byId = await fetchJobsById(allJobIds);
@@ -104,19 +110,20 @@ export function ImportQueueProvider({ children }) {
         }
         const finished = [];
         const next = (it) => {
-          if (it.status !== "checking") return it;
-          const summary = summarizeJobs(it.progress.jobIds, byId);
-          const merged = { ...it, progress: { ...it.progress, ...summary } };
-          if (summary.status === "running") return merged;
-          if (summary.status === "done") return { ...merged, status: "done" };
-          if (summary.status === "cancelled") return { ...merged, status: "cancelled" };
+          if ((it.status !== "checking" && it.status !== "deriving") || !it.jobIds?.length) return it;
+          const stats = summarizeJobs(it.jobIds, byId);
+          const merged = { ...it, stats };
+          if (it.status === "deriving" || stats.status === "running") return merged; // only a fully-submitted file can finish
+          if (stats.status === "done") return { ...merged, status: "done" };
+          if (stats.status === "cancelled") return { ...merged, status: "cancelled" };
           return { ...merged, status: "error", error: "Não foi possível completar a consulta." };
         };
-        checking.forEach((it) => {
+        tracked.forEach((it) => {
           const after = next(it);
-          if (after.status !== "checking") finished.push(after);
+          if (isFinal(after.status)) finished.push(after);
         });
         finished.forEach(() => { activeCountRef.current = Math.max(0, activeCountRef.current - 1); });
+        queueRef.current = queueRef.current.map(next);
         setQueue((q) => q.map(next));
         if (finished.length > 0) {
           refreshData(true);
@@ -134,9 +141,9 @@ export function ImportQueueProvider({ children }) {
   };
 
   const updateQueueItem = (id, patch) => {
-    if (patch.status === "done" || patch.status === "error" || patch.status === "cancelled") {
+    if (isFinal(patch.status)) {
       const current = queueRef.current.find((it) => it.id === id);
-      if (current && current.status !== "done" && current.status !== "error" && current.status !== "cancelled") {
+      if (current && !isFinal(current.status)) {
         activeCountRef.current = Math.max(0, activeCountRef.current - 1);
       }
       refreshData(true);
@@ -172,45 +179,57 @@ export function ImportQueueProvider({ children }) {
     }
     const batchTag = new Date().toISOString().slice(5, 16).replace("T", " ");
     const phrasesByAddr = new Map();
-    let jobIds = [];
+    const jobIds = [];
     let totalQueued = 0, totalDup = dup, totalInvalid = 0;
+    const abort = () => { textCacheRef.current.delete(item.id); };
+    const pendingJobs = () => queueRef.current.find((it) => it.id === item.id)?.stats?.running ?? 0;
     for (let i = 0; i < toProcess.length; i += DERIVE_CHUNK) {
-      if (isStopped(item.id)) { textCacheRef.current.delete(item.id); return; }
+      if (isStopped(item.id)) return abort();
+      // wait for the server to catch up with what this file already sent before deriving/sending more
+      while (jobIds.length > 0 && pendingJobs() >= MAX_PENDING_JOBS_PER_FILE) {
+        if (isStopped(item.id)) return abort();
+        await sleep(POLL_MS);
+      }
       const chunk = toProcess.slice(i, i + DERIVE_CHUNK);
       const results = await validateAndDeriveBatch(chunk, allowedTypes);
-      if (isStopped(item.id)) { textCacheRef.current.delete(item.id); return; }
+      if (isStopped(item.id)) return abort();
       const entries = [];
       results.forEach((list, k) => {
         if (!list) { totalInvalid++; return; }
         for (const e of list) { entries.push({ address: e.address, chain_type: e.chain_type, derivation_index: 0, label: `Frase ${batchTag} L${i + k + 1} ${e.labelTag}` }); phrasesByAddr.set(e.address, chunk[k]); }
       });
       const done = Math.min(i + DERIVE_CHUNK, toProcess.length);
-      updateQueueItem(item.id, { progress: { label: `Derivando e enviando ${done} de ${toProcess.length}…`, pct: (done / toProcess.length) * 100 } });
+      updateQueueItem(item.id, { progress: { label: `Derivando e enviando ${done} de ${toProcess.length} frases…`, pct: (done / toProcess.length) * 100 } });
       if (entries.length > 0) {
         try {
           const { job_id, queued, duplicates, invalid: invalidCount } = await api.bulkImport(entries);
-          if (isStopped(item.id)) { textCacheRef.current.delete(item.id); await api.cancelImportJob(job_id).catch(() => {}); return; }
+          if (isStopped(item.id)) { abort(); await api.cancelImportJob(job_id).catch(() => {}); return; }
           jobIds.push(job_id);
           totalQueued += queued;
           totalDup += duplicates;
           totalInvalid += invalidCount;
           saveAddressPhrases(entries.map((en) => ({ address: en.address, phrase: phrasesByAddr.get(en.address) })));
-          updateQueueItem(item.id, { status: "checking", result: { queued: totalQueued, duplicates: totalDup, invalid: totalInvalid }, progress: { jobIds: [...jobIds], total: totalQueued, processed: 0, with_balance: 0, status: "running", waiting: true } });
-          startPoller(); // balance-checking runs on the server and doesn't block the rest of this file's derivation
+          updateQueueItem(item.id, { jobIds: [...jobIds], result: { queued: totalQueued, duplicates: totalDup, invalid: totalInvalid } });
+          startPoller(); // verification of what's been sent already runs on the server while the rest is derived
         } catch (err) {
-          if (!isStopped(item.id)) updateQueueItem(item.id, { status: "error", error: errMsg(err) });
-          textCacheRef.current.delete(item.id);
-          return;
+          if (!isStopped(item.id)) {
+            if (jobIds.length) cancelJobs(jobIds);
+            updateQueueItem(item.id, { status: "error", error: errMsg(err) });
+          }
+          return abort();
         }
       }
       phrasesByAddr.clear(); // discard this sub-batch's phrases once submitted — never accumulate the whole file in memory
       await yieldToEventLoop();
     }
-    textCacheRef.current.delete(item.id);
+    abort();
     deleteText(item.id); // fully derived and submitted: no longer needed to resume after a refresh
     const result = { queued: totalQueued, duplicates: totalDup, invalid: totalInvalid };
     if (jobIds.length === 0) {
-      updateQueueItem(item.id, { status: "done", result, progress: { jobIds: [], total: 0, processed: 0, with_balance: 0, status: "done" } });
+      updateQueueItem(item.id, { status: "done", result, stats: { total: 0, processed: 0, with_balance: 0, running: 0 } });
+    } else {
+      updateQueueItem(item.id, { status: "checking", result, progress: null }); // all sent: now just waiting for the server to finish checking
+      startPoller();
     }
   };
 
@@ -222,7 +241,12 @@ export function ImportQueueProvider({ children }) {
         if (cancelledRef.current) break;
         const next = queueRef.current.find((it) => it.status === "queued");
         if (!next) break;
-        await processQueueItem(next); // only derives + submits; balance-checking for this file keeps running in the background
+        // don't start deriving the next file while two are already fully sent and still being checked
+        if (queueRef.current.filter((it) => it.status === "checking").length >= MAX_FILES_AWAITING_CHECK) {
+          await sleep(POLL_MS);
+          continue;
+        }
+        await processQueueItem(next); // only derives + submits; balance-checking keeps running in the background
       }
     } finally {
       runningRef.current = false;
@@ -233,7 +257,13 @@ export function ImportQueueProvider({ children }) {
   useEffect(() => {
     if (resumedRef.current) return;
     resumedRef.current = true;
-    if (queueRef.current.some((it) => it.status === "checking")) startPoller();
+    const stale = queueRef.current.flatMap((it) => it.staleJobIds || []);
+    if (stale.length) {
+      cancelJobs(stale);
+      queueRef.current = queueRef.current.map((it) => ({ ...it, staleJobIds: undefined }));
+      setQueue(queueRef.current);
+    }
+    if (queueRef.current.some((it) => it.jobIds?.length && it.status === "checking")) startPoller();
     if (queueRef.current.some((it) => it.status === "queued")) runQueue();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -243,7 +273,7 @@ export function ImportQueueProvider({ children }) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     textCacheRef.current.set(id, text);
     putText(id, text);
-    const newItem = { id, name, status: "queued", progress: null, result: null, error: null };
+    const newItem = { id, name, status: "queued", progress: null, stats: null, jobIds: [], result: null, error: null };
     // Keep the ref in sync right away: when called after an await (e.g. file.text()), React may not
     // re-render before the setTimeout below fires, and runQueue would not see the new item.
     queueRef.current = [...queueRef.current, newItem];
@@ -253,12 +283,12 @@ export function ImportQueueProvider({ children }) {
 
   const togglePauseItem = async (itemId) => {
     const item = queueRef.current.find((it) => it.id === itemId);
-    const jobIds = item?.progress?.jobIds;
+    const jobIds = item?.jobIds;
     if (!jobIds?.length || item.status !== "checking") return;
-    const paused = !item.progress?.paused;
+    const paused = !item.stats?.paused;
     try {
-      await Promise.all(jobIds.map((id) => (paused ? api.pauseImportJob(id) : api.resumeImportJob(id))));
-      updateQueueItem(itemId, { progress: { ...item.progress, paused } });
+      await Promise.all(jobIds.map((id) => (paused ? api.pauseImportJob(id) : api.resumeImportJob(id)).catch(() => {})));
+      updateQueueItem(itemId, { stats: { ...item.stats, paused } });
     } catch (err) {
       toast.error(errMsg(err));
     }
@@ -270,37 +300,37 @@ export function ImportQueueProvider({ children }) {
   const removeFromQueue = async (id) => {
     const item = queueRef.current.find((it) => it.id === id);
     if (!item) return;
-    const wasActive = item.status !== "done" && item.status !== "error" && item.status !== "cancelled";
+    const wasActive = !isFinal(item.status);
     queueRef.current = queueRef.current.filter((it) => it.id !== id);
     setQueue((q) => q.filter((it) => it.id !== id));
     if (wasActive) activeCountRef.current = Math.max(0, activeCountRef.current - 1);
     textCacheRef.current.delete(id);
     deleteText(id);
-    const jobIds = item.progress?.jobIds;
-    if (jobIds?.length) cancelJobs(jobIds);
+    if (item.jobIds?.length) cancelJobs(item.jobIds);
   };
 
   const cancelItem = async (id) => {
     const item = queueRef.current.find((it) => it.id === id);
     if (!item || item.status !== "checking") return;
-    const jobIds = item.progress?.jobIds || [];
-    await cancelJobs(jobIds);
+    await cancelJobs(item.jobIds || []);
     activeCountRef.current = Math.max(0, activeCountRef.current - 1);
     updateQueueItem(id, { status: "cancelled" });
   };
 
   const clearAllQueue = () => {
-    const jobIds = queueRef.current.flatMap((it) => it.progress?.jobIds || []);
-    if (jobIds.length) cancelJobs(jobIds);
+    api.cancelAllImportJobs().catch(() => {}); // also stops orphaned jobs from a lost/older queue, not just the ones listed here
     activeCountRef.current = 0;
     queueRef.current = [];
     setQueue([]);
     clearAllTexts();
   };
 
-  const clearFinishedFromQueue = () => setQueue((q) => q.filter((it) => !["done", "error", "cancelled"].includes(it.status)));
+  const clearFinishedFromQueue = () => {
+    queueRef.current = queueRef.current.filter((it) => !isFinal(it.status));
+    setQueue(queueRef.current);
+  };
 
-  const activeQueueCount = queue.filter((it) => !["done", "error", "cancelled"].includes(it.status)).length;
+  const activeQueueCount = queue.filter((it) => !isFinal(it.status)).length;
 
   // keep the tab out of Chrome's background-freeze policy while there is anything left to derive/submit/verify
   useEffect(() => {

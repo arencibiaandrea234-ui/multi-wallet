@@ -660,6 +660,21 @@ async def resume_import_job(job_id: str, request: Request):
     return await db.import_jobs.find_one({"id": job_id}, {"_id": 0, "items": 0})
 
 
+@api_router.post("/import-jobs/cancel-all")
+async def cancel_all_import_jobs(request: Request):
+    owner_id = request.state.principal["user_id"]
+    ids = [j["id"] async for j in db.import_jobs.find({"owner_id": owner_id, "status": "running"}, {"_id": 0, "id": 1})]
+    for job_id in ids:
+        _cancelled_jobs.add(job_id)
+        if job_id in _job_cancel_events:
+            _job_cancel_events[job_id].set()
+        if job_id in _job_pause_events:
+            _job_pause_events[job_id].set()
+    if ids:
+        await db.import_jobs.update_many({"id": {"$in": ids}, "owner_id": owner_id}, {"$set": {"status": "cancelled", "waiting": False, "paused": False}})
+    return {"cancelled": len(ids)}
+
+
 @api_router.post("/import-jobs/{job_id}/cancel")
 async def cancel_import_job(job_id: str, request: Request):
     owner_id = request.state.principal["user_id"]

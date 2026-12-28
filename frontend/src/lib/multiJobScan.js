@@ -27,8 +27,8 @@ export async function submitEntriesStreaming(entries, onBatch) {
 // Pure aggregation (no network): combines the backend's per-job counters into one summary for an item
 // that may have submitted several jobs. "byId" is a Map of job_id -> job, already fetched by the caller.
 export function summarizeJobs(jobIds, byId) {
-  if (jobIds.length === 0) return { total: 0, processed: 0, with_balance: 0, status: "done", paused: false, waiting: false };
-  let total = 0, processed = 0, with_balance = 0, paused = false, waiting = false;
+  if (jobIds.length === 0) return { total: 0, processed: 0, with_balance: 0, status: "done", paused: false, waiting: false, running: 0 };
+  let total = 0, processed = 0, with_balance = 0, paused = false, waiting = false, running = 0;
   let anyRunning = false, anyCancelled = false, anyMissing = false;
   for (const id of jobIds) {
     const j = byId.get(id);
@@ -36,13 +36,13 @@ export function summarizeJobs(jobIds, byId) {
     total += j.total || 0;
     processed += j.processed || 0;
     with_balance += j.with_balance || 0;
-    if (j.status === "running") anyRunning = true;
+    if (j.status === "running") { anyRunning = true; running++; }
     if (j.status === "cancelled") anyCancelled = true;
     if (j.paused) paused = true;
     if (j.waiting) waiting = true;
   }
   const status = anyRunning ? "running" : anyMissing ? "error" : anyCancelled ? "cancelled" : "done";
-  return { total, processed, with_balance, status, paused, waiting };
+  return { total, processed, with_balance, status, paused, waiting, running };
 }
 
 export async function fetchJobsById(jobIds) {
