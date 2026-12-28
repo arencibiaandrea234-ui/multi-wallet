@@ -1,0 +1,47 @@
+{
+  "summary": "Frontend test of the reworked import queue (importQueueStore.js: derivation runs independently of server checking). Logged in as bitcoin, went to /import, uploaded 4 .txt files with 450 valid random BIP39 phrases each (python mnemonic) through input[type=file], and read the DOM every ~1s for 125s, with F5 at t=60s, then pressed 'Limpar todos'. Derivation went straight from one file to the next and did not wait for checking (confirmed). No mixed states, no file marked Concluído too early, no console errors, F5 OK, clear-all OK. LIMITATION: in the whole window, server checking never started for my 12 jobs (all stayed 'Aguardando verificação'). Another client on the SAME account (the user or another agent) was importing at the same time (about 1 job every 3.5s since 12:56:57 UTC, before my upload) and held the per-account FIFO scan lock. So the checking→Concluído transition and the A (verified) counter growing could not be seen for my files. My 12 jobs were cancelled with processed=0, so my test used no Alchemy quota.",
+  "observed_timeline": [
+    "t=0-4s file1 Derivando 150→300→450; jobs submitted, summary B grows 450→1350",
+    "t=5s file1 'Aguardando verificação' + file2 'Derivando' (next file starts right away, no waiting for checking)",
+    "t=8s file1,file2 waiting + file3 Derivando; t=11s file4 Derivando; t=14s all 4 files fully derived/sent ('Aguardando verificação'), summary '0 de 4 arquivos concluídos · 0 de 5400 carteiras verificadas'",
+    "Before the change, file2 would have waited for file1 to check. Now all 1800 phrases were derived and sent in about 14s",
+    "t=15-125s no change: server FIFO lock held by another client's jobs on the same account",
+    "t=60s F5: page reloaded fine; the 4 checking items survived with the same state and summary; no item stuck in Derivando",
+    "t=125s Limpar todos: confirm accepted, import-queue removed (0 rows); DB shows my 12 jobs 'cancelled' with processed=0"
+  ],
+  "passed_tests": [
+    "(1) Derivation independent of checking: a later file was 'Derivando' while earlier files were 'Aguardando verificação' in 9 polled samples (t=5..13s)",
+    "(2) No mixed state: 0 cases where a checking/waiting item also showed 'Derivando e enviando'; no file reached Concluído or error early",
+    "(3) Summary: X (concluídos) and A (verificadas) never decreased. N and B grew only because files/jobs were being added (1→4 files, 450→5400 wallets), as expected",
+    "(4) No console errors or page errors during the whole run, including after F5",
+    "(5) Limpar todos empties the queue, and the backend jobs were cancelled (status=cancelled, processed=0)",
+    "F5 mid-way keeps the queue and its state"
+  ],
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Poller race (importQueueStore.startPoller)", "issue": "byId is fetched for the jobIds of the 'tracked' snapshot, but next() is applied to the CURRENT queueRef. If a file submits its last chunk and switches to 'checking' while fetchJobsById is in flight, the new job_id is missing from byId, so summarizeJobs sets anyMissing. If the file's other jobs are not 'running' (already done, e.g. a re-import where every chunk is duplicates and the job is created 'done', or a fast server), stats.status becomes 'error' and the file is wrongly marked 'Não foi possível completar a consulta.' Found by code review, not reproduced live.", "affected_selectors": ["import-queue-item-{i}-status", "import-queue-item-{i}-error"]},
+      {"flow": "Limpar todos", "issue": "clearAllQueue calls the account-wide POST /api/import-jobs/cancel-all, so it also cancels jobs started from other tabs or devices of the same account. A concurrent client was running on this account during my test, and its jobs from 12:56:57-12:58:55 also ended 'cancelled'. I can't tell whether my clear-all or that client's own action caused this. This may be intended; please confirm."}
+    ],
+    "design_issues": []
+  },
+  "critical_code_review_comments": [
+    "startPoller: only apply stats/finalize when every id in it.jobIds is in byId. Otherwise keep the previous stats and don't finalize, or use the snapshot ids. This fixes the false 'error' race.",
+    "startPoller: 'finished' is computed from the stale 'tracked' snapshot, while the state is updated from the current queueRef. If an item went from deriving to checking during the fetch, it can become 'done' without activeCountRef being decremented and without the success toast. Compute 'finished' by comparing the current item before and after next().",
+    "pendingJobs() uses it.stats?.running ?? it.jobIds.length. stats.running lags behind jobs submitted since the last poll (poll interval up to 5s), so derivation can go slightly over MAX_PENDING_JOBS_TOTAL. Better: count jobIds not yet seen as finished.",
+    "The MAX_PENDING_JOBS_TOTAL=40 pause was not reached in this test (only 12 jobs) and is still unverified live."
+  ],
+  "action_items": [
+    "Fix the poller race where a job_id submitted during an in-flight poll makes summarizeJobs report 'error' (and compute 'finished' from the current state)",
+    "Decide or document whether 'Limpar todos' should cancel jobs from other sessions of the same account",
+    "Re-run the checking→Concluído observation when no other client is using the bitcoin account (18 'running' jobs from another client were queued at 13:01 UTC)"
+  ],
+  "test_report_links": [],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (frontend only)", "frontend": "100% of observable checks passed; checking/Concluído phase not observable (blocked by concurrent client)"},
+  "seed_data_creation": "4 temp files /tmp/q/TEST_file{1-4}.txt (450 random BIP39 phrases each). 12 import jobs were created and then cancelled with processed=0. No wallets were written.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "A file gives 450 phrases → 3 jobs × 450 wallets each (3 addresses per phrase). /tmp/q/jobs.py lists recent import_jobs (status/waiting/processed). Before testing, check that nobody else is importing on the bitcoin account (jobs with waiting=True from another client block the FIFO lock). Don't press 'Limpar todos' while another client is active: it cancels all of the account's jobs."
+}

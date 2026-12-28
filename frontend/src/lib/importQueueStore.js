@@ -109,8 +109,10 @@ export function ImportQueueProvider({ children }) {
           continue;
         }
         const finished = [];
+        const requested = new Set(allJobIds);
         const next = (it) => {
           if ((it.status !== "checking" && it.status !== "deriving") || !it.jobIds?.length) return it;
+          if (it.jobIds.some((id) => !requested.has(id))) return it; // job submitted after this fetch started: wait for the next tick
           const stats = summarizeJobs(it.jobIds, byId);
           const merged = { ...it, stats };
           if (it.status === "deriving" || stats.status === "running") return merged; // only a fully-submitted file can finish
