@@ -156,7 +156,7 @@ export default function ImportSeed() {
   const fileRef = useRef(null);
   const [bulkText, setBulkText] = useState("");
   const [reveal2, setReveal2] = useState(false);
-  const { queue, activeQueueCount, addToQueue, removeFromQueue, cancelItem, clearFinishedFromQueue, clearAllQueue, togglePauseItem } = useImportQueue();
+  const { queue, activeQueueCount, addToQueue, removeFromQueue, cancelItem, clearFinishedFromQueue, clearAllQueue, togglePauseItem, allPaused, pauseAllQueue, resumeAllQueue } = useImportQueue();
   const visibleQueue = useMemo(() => {
     const isFin = (it) => it.status === "done" || it.status === "error" || it.status === "cancelled";
     const finishedIds = new Set(queue.filter(isFin).slice(-5).map((it) => it.id));
@@ -389,6 +389,15 @@ export default function ImportSeed() {
                   Fila de importação ({activeQueueCount} ativos)
                 </p>
                 <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => (allPaused ? resumeAllQueue() : pauseAllQueue())}
+                    data-testid="import-queue-pause-all"
+                    className={`flex items-center gap-1.5 text-xs transition-colors ${allPaused ? "text-amber-400 hover:text-amber-300" : "text-muted-foreground hover:text-foreground"}`}
+                  >
+                    {allPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                    {allPaused ? "Despausar tudo" : "Pausar tudo"}
+                  </button>
                   <button type="button" onClick={clearFinishedFromQueue} data-testid="import-queue-clear-finished" className="text-xs text-muted-foreground transition-colors hover:text-foreground">
                     Limpar concluídos
                   </button>
@@ -397,6 +406,11 @@ export default function ImportSeed() {
                   </button>
                 </div>
               </div>
+              {allPaused && (
+                <p className="text-xs text-amber-400" data-testid="import-queue-paused-note">
+                  Tudo pausado: nenhuma frase é derivada nem nenhuma consulta é feita à Alchemy. Troque a chave em Configurações e clique em "Despausar tudo" para continuar.
+                </p>
+              )}
               <p className="text-xs text-muted-foreground" data-testid="import-queue-summary">
                 {queue.filter((it) => it.status === "done").length} de {queue.length} arquivos concluídos ·{" "}
                 {queue.reduce((a, it) => a + (it.stats?.processed || 0), 0)} de {queue.reduce((a, it) => a + (it.stats?.total || 0), 0)} carteiras verificadas ·{" "}

@@ -13,6 +13,7 @@ import { sleep, yieldToEventLoop, keepTabAlive, releaseTabAlive } from "@/lib/bg
 
 export const MAX_WALLETS = 8000;
 const STORAGE_KEY = "import_queue_v3";
+const PAUSE_ALL_KEY = "import_all_paused_v1";
 
 // Raw file text never lives in this (lightweight) persisted state — see lib/importDB.js. A "queued" item
 // just means its text is still in IndexedDB and derivation hasn't produced anything yet.
@@ -74,6 +75,13 @@ export function ImportQueueProvider({ children }) {
   const [queue, setQueue] = useState(loadQueue);
   const queueRef = useRef(queue);
   queueRef.current = queue;
+  // "Pausar tudo": freezes derivation (no more CPU/worker work and no new chunks submitted) and pauses
+  // every in-flight server job (checking or still waiting its FIFO turn), so the API key stops being used
+  // at all — gives the user time to swap a key about to run out of quota without losing queue state.
+  const [allPaused, setAllPaused] = useState(() => sessionStorage.getItem(PAUSE_ALL_KEY) === "1");
+  const allPausedRef = useRef(allPaused);
+  allPausedRef.current = allPaused;
+  useEffect(() => { sessionStorage.setItem(PAUSE_ALL_KEY, allPaused ? "1" : "0"); }, [allPaused]);
   const runningRef = useRef(false);
   const activeCountRef = useRef(queue.filter((it) => it.status !== "done" && it.status !== "error" && it.status !== "cancelled").length);
   const cancelledRef = useRef(false); // whole-provider teardown (logout/account switch), not a per-item cancel
@@ -187,6 +195,11 @@ export function ImportQueueProvider({ children }) {
     const pendingJobs = () => queueRef.current.reduce((n, it) => (it.jobIds?.length && !isFinal(it.status) ? n + (it.stats?.running ?? it.jobIds.length) : n), 0);
     for (let i = 0; i < toProcess.length; i += DERIVE_CHUNK) {
       if (isStopped(item.id)) return abort();
+      // "Pausar tudo": hold off deriving/submitting more until the user resumes
+      while (allPausedRef.current) {
+        if (isStopped(item.id)) return abort();
+        await sleep(POLL_MS);
+      }
       // only pause if the whole backlog of unchecked jobs hit the safety buffer
       while (pendingJobs() >= MAX_PENDING_JOBS_TOTAL) {
         if (isStopped(item.id)) return abort();
@@ -241,6 +254,7 @@ export function ImportQueueProvider({ children }) {
     try {
       while (true) {
         if (cancelledRef.current) break;
+        if (allPausedRef.current) { await sleep(POLL_MS); continue; }
         const next = queueRef.current.find((it) => it.status === "queued");
         if (!next) break;
         await processQueueItem(next); // only derives + submits; balance-checking keeps running in the background
@@ -327,6 +341,27 @@ export function ImportQueueProvider({ children }) {
     setQueue(queueRef.current);
   };
 
+  // Pauses every server job already created (checking or still waiting its FIFO turn) and freezes
+  // derivation: no Alchemy call happens anywhere in the queue until resumeAllQueue is called.
+  const pauseAllQueue = async () => {
+    setAllPaused(true);
+    const jobIds = [...new Set(queueRef.current.filter((it) => it.jobIds?.length && !isFinal(it.status)).flatMap((it) => it.jobIds))];
+    if (jobIds.length) {
+      await Promise.all(jobIds.map((id) => api.pauseImportJob(id).catch(() => {})));
+      queueRef.current = queueRef.current.map((it) => (it.jobIds?.length && !isFinal(it.status) && it.stats ? { ...it, stats: { ...it.stats, paused: true } } : it));
+      setQueue(queueRef.current);
+    }
+  };
+
+  const resumeAllQueue = async () => {
+    const jobIds = [...new Set(queueRef.current.filter((it) => it.jobIds?.length && !isFinal(it.status)).flatMap((it) => it.jobIds))];
+    if (jobIds.length) await Promise.all(jobIds.map((id) => api.resumeImportJob(id).catch(() => {})));
+    setAllPaused(false);
+    queueRef.current = queueRef.current.map((it) => (it.jobIds?.length && !isFinal(it.status) && it.stats ? { ...it, stats: { ...it.stats, paused: false } } : it));
+    setQueue(queueRef.current);
+    runQueue();
+  };
+
   const activeQueueCount = queue.filter((it) => !isFinal(it.status)).length;
 
   // keep the tab out of Chrome's background-freeze policy while there is anything left to derive/submit/verify
@@ -335,7 +370,7 @@ export function ImportQueueProvider({ children }) {
     else releaseTabAlive();
   }, [activeQueueCount]);
 
-  const value = { queue, activeQueueCount, addToQueue, removeFromQueue, cancelItem, clearFinishedFromQueue, clearAllQueue, togglePauseItem };
+  const value = { queue, activeQueueCount, addToQueue, removeFromQueue, cancelItem, clearFinishedFromQueue, clearAllQueue, togglePauseItem, allPaused, pauseAllQueue, resumeAllQueue };
   return <ImportQueueContext.Provider value={value}>{children}</ImportQueueContext.Provider>;
 }
 
